@@ -1,0 +1,1 @@
+/home/rigomar73/Documentos/pokeheartgold/pokeheartgold/lib/NitroSDK/include/MATH_pop.h

@@ -1,0 +1,1 @@
+/home/rigomar73/Documentos/pokeheartgold/pokeheartgold/lib/NitroSDK/include/CTRDG_task.h

@@ -1,0 +1,1 @@
+/home/rigomar73/Documentos/pokeheartgold/pokeheartgold/lib/include/nitrowifi/socl_internal.h

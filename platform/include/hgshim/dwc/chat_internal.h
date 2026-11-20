@@ -1,0 +1,1 @@
+/home/rigomar73/Documentos/pokeheartgold/pokeheartgold/lib/include/dwc/chat_internal.h
