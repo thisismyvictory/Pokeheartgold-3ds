@@ -1,0 +1,25 @@
+--- a/billboard_lists.c
++++ b/billboard_lists.c
+@@ -573,6 +573,11 @@
+     } else {
+         texData = NULL;
+     }
++    /* Port: no texture for this index (a sprite drawing with a freed
++     * animation sequence): leave the model's texture addresses as they are. */
++    if (texData == NULL) {
++        return;
++    }
+     texImageParam = texData->texImageParam;
+     for (i = 0; i < bindDict->numEntry; i++) {
+         bind = NNS_G3dGetResDataByIdx(bindDict, i);
+@@ -611,6 +616,10 @@
+     } else {
+         plttData = NULL;
+     }
++    /* Port: likewise for the palette. */
++    if (plttData == NULL) {
++        return;
++    }
+     plttBase = plttData->offset;
+     if (!(plttData->flag & G3D_RESPLTTDATA_4COLOR)) {
+         plttBase >>= 1;
