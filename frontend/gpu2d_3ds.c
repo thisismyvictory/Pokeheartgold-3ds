@@ -263,6 +263,9 @@ static void SetSourceOverImage(C3D_Tex *tex, C3D_Tex *below, int blend, int eva,
 /* Two triangles over r, with the texels of source mapping a and (for a
  * blend with a below image) b. */
 static int sCurW, sCurH;
+/* Diagnostico de la pantalla inferior (bottom_screen_diag.txt): solo en la compilacion de diagnosticos,
+ * make PORT_FRAMELOG=1. */
+#ifdef PORT_FRAMELOG
 static FILE *sBottomDiagFile;
 static bool sBottomDiagOpenTried;
 static bool sBottomDiagHasSample;
@@ -276,6 +279,7 @@ static unsigned sBottomDiagSampleCount, sBottomDiagRectCount;
 #define BOTTOM_DIAG_SAMPLE_LIMIT 24
 #define BOTTOM_DIAG_SAMPLE_INTERVAL 600
 #define BOTTOM_DIAG_RECT_LIMIT 2
+#endif
 
 static void AddRect(const NtrRect *r, const Mapping *a, const Mapping *b)
 {
@@ -283,6 +287,7 @@ static void AddRect(const NtrRect *r, const Mapping *a, const Mapping *b)
         return;
     }
     float x0 = r->x0, y0 = r->y0, x1 = r->x1, y1 = r->y1;
+#ifdef PORT_FRAMELOG
     if (sCurW == 320 && sCurH == 240) {
         if (sBottomDiagActive && sBottomDiagFile != NULL && sBottomDiagRectCount < BOTTOM_DIAG_RECT_LIMIT) {
             fprintf(sBottomDiagFile,
@@ -293,6 +298,7 @@ static void AddRect(const NtrRect *r, const Mapping *a, const Mapping *b)
             sBottomDiagRectCount++;
         }
     }
+#endif
     float u0 = (x0 + a->offX) / a->texW, u1 = (x1 + a->offX) / a->texW;
     float v0 = 1.0f - (y0 + a->offY) / a->texH, v1 = 1.0f - (y1 + a->offY) / a->texH;
     float bu0 = 0, bu1 = 0, bv0 = 0, bv1 = 0;
@@ -354,6 +360,7 @@ static void SetBlend(int blend, int eva, int evb)
 void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
 {
     sCurW = outW; sCurH = outH;
+#ifdef PORT_FRAMELOG
     sBottomDiagActive = false;
     if (outW == 320 && outH == 240) {
         if (!sBottomDiagOpenTried) {
@@ -389,6 +396,7 @@ void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
             }
         }
     }
+#endif
     EngineImages *s = &sEngines[engine];
     const NtrComposition *c = &s->comp;
     C3D_Tex *tex3d = Gpu3D_Texture();
