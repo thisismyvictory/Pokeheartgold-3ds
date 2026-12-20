@@ -1174,7 +1174,8 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
                     x.s2 = W;
                     continue;
                 }
-                BOOL background = EdgeIsBackground(CountOpaque(ds + (side ? W - 1 : 0), H, stride, clear), both, H);
+                int edgeOpq = CountOpaque(ds + (side ? W - 1 : 0), H, stride, clear);
+                BOOL background = EdgeIsBackground(edgeOpq, both, H);
                 if (!background || scrollX) {
                     /* (a scrolling layer was decoded across the whole width) */
                     x.mode[side] = background ? EXT_WRAP : EXT_NONE;
@@ -1193,6 +1194,18 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
                 } else {
                     u = side == 0 ? OuterRun(ds, stride, 0, FALSE, 0, W / 2, TRUE) : OuterRun(ds, stride, 0, FALSE, W / 2, W - 1, FALSE);
                     cache->searched[side] = now;
+                }
+                /* A layer accepted only as a band (under half the edge rows filled, like a text window) has no run of
+                 * identical columns far from the edge to widen at: that one is inside the window and moves its
+                 * content out of the picture. Widen the edge column instead. */
+                if (edgeOpq * 2 < H && u >= 0 && (side == 0 ? u > 16 : u < W - 17)) {
+                    u = -1;
+                }
+                /* A full background whose nearest run of identical columns is far from the edge (artwork on both
+                 * sides of a gap, like the Bag's panel in Platinum) is not decoration to push out: widening there moves
+                 * the artwork against the layers that are not extended. Widen the edge column instead. */
+                if (u >= 0 && (side == 0 ? u > 40 : u < W - 1 - 40)) {
+                    u = -1;
                 }
                 cache->run[side] = (s16)u;
                 if (u >= 0) {
@@ -1250,8 +1263,21 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
         x.mode[2] = EdgeIsBackground(CountOpaque(ds, W, 1, clear), both, W) ? EXT_STRETCH : EXT_NONE;
         x.mode[3] = EdgeIsBackground(CountOpaque(ds + (H - 1) * stride, W, 1, clear), both, W) ? EXT_STRETCH : EXT_NONE;
         int v = OuterRun(img + oy * stride, stride, outW, TRUE, 0, H / 2, TRUE);
+        /* A layer with only one edge filled (a text window ending at the bottom edge) is not a background that goes
+         * on past it: when its run is inside the picture, leave that margin empty instead of stretching into it.
+         * Full-screen layers (both edges filled) keep the old behavior. */
+        BOOL topEdgeEmpty = CountOpaque(ds, W, 1, clear) * 4 < W;
+        BOOL bottomEdgeEmpty = CountOpaque(ds + (H - 1) * stride, W, 1, clear) * 4 < W;
+        if (v > MIN_RUN + 1 && bottomEdgeEmpty) {
+            x.mode[2] = EXT_NONE;
+            v = -1;
+        }
         x.t1 = v < 0 ? 0 : v;
         v = OuterRun(img + oy * stride, stride, outW, TRUE, H / 2, H - 1, FALSE);
+        if (v >= 0 && v < H - 1 - MIN_RUN - 2 && topEdgeEmpty) {
+            x.mode[3] = EXT_NONE;
+            v = -1;
+        }
         x.t2 = v < 0 ? H : v + 1;
     }
     if (x.mode[3] == EXT_WRAP) {
