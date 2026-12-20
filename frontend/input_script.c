@@ -1,6 +1,6 @@
 /*
  * Scripted input for tests: the desktop harness (--script FILE) and the 3DS
- * test build (sdmc:/pokeplat_script.txt) read the same scripts, so both play
+ * test build (sdmc:/pokehg_script.txt) read the same scripts, so both play
  * the same frames and their snapshots can be compared.
  *
  * One command per line, frames counted from 1 (# starts a comment):

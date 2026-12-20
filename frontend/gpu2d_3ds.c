@@ -22,6 +22,7 @@
 #include "gpu2d_3ds.h"
 #include "gpu3d_3ds.h"
 #include "ntr_shim.h"
+#include "port_sd_paths.h"
 
 extern const unsigned char gGpu2DShader[];
 extern const unsigned gGpu2DShader_size;
@@ -357,7 +358,7 @@ void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
     if (outW == 320 && outH == 240) {
         if (!sBottomDiagOpenTried) {
             sBottomDiagOpenTried = true;
-            sBottomDiagFile = fopen("sdmc:/3ds/pokeplat/bottom_screen_diag.txt", "w");
+            sBottomDiagFile = fopen(PORT_SD_BOTTOM_DIAG, "w");
         }
         if (sBottomDiagFile != NULL && sBottomDiagSampleCount < BOTTOM_DIAG_SAMPLE_LIMIT) {
             u32 frame = Ntr_FramesEnded();

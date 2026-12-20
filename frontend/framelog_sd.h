@@ -1,4 +1,4 @@
-/* framelog_sd.h (v12) - registro compacto en sdmc:/3ds/pokeplat/frames.txt
+/* framelog_sd.h (v12) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -14,9 +14,10 @@
 #include <stdio.h>
 #include <string.h>
 #include "ntr_gecnt.h"
+#include "port_sd_paths.h"
 
 #ifndef SDLOG_PATH
-#define SDLOG_PATH "sdmc:/3ds/pokeplat/frames.txt"
+#define SDLOG_PATH PORT_SD_FRAMES
 #endif
 #define SDLOG_THRESH 2500 /* unidades de 10 us: 25 ms de busy */
 #define SDLOG_SPIKE 5000 /* 50 ms */

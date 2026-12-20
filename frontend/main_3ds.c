@@ -5,7 +5,7 @@
  * bottom), 1:1 pixels; the DS picture is in the middle and 3D scenes fill the
  * rest (see Ntr_SetScreenSizes). The DS touch screen is the middle 256x192 of
  * the bottom screen. The extracted ROM file system is read from romfs.
- * Save data is kept in sdmc:/3ds/pokeplat/. The game's soft reset (START +
+ * Save data is kept in sdmc:/3ds/pokehg/ (frontend/port_sd_paths.h). The game's soft reset (START +
  * SELECT + L + R) quits to the HOME menu.
  *
  * The game runs its own main loop (NitroMain); each time it waits for VBlank,
@@ -38,6 +38,7 @@
 #include "input_script.h"
 #include "ntr_shim.h"
 #include "port_settings.h"
+#include "port_sd_paths.h"
 
 #define DS_W 256
 #define DS_H 192
@@ -541,11 +542,11 @@ static void Quit(void)
     exit(0);
 }
 
-/* Tests: with sdmc:/pokeplat_script.txt present, the game plays that script
+/* Tests: with sdmc:/pokehg_script.txt present, the game plays that script
  * (frontend/input_script.c) with a deterministic clock and saves the screens
- * it asks for as sdmc:/pokeplat_dumps/frameNNNN_{top,bottom}.raw (RGBA8;
+ * it asks for as sdmc:/pokehg_dumps/frameNNNN_{top,bottom}.raw (RGBA8;
  * tools/raw_to_png.py converts them), then quits. It starts from the save
- * sdmc:/pokeplat_test_save.sav when that exists. The desktop harness plays
+ * sdmc:/pokehg_test_save.sav when that exists. The desktop harness plays
  * the same scripts, so the two can be compared. */
 static BOOL sTestScript;
 static int sVBlanks;
@@ -565,7 +566,7 @@ static void DumpScreen(const Screen *s, const char *name)
     GSPGPU_InvalidateDataCache(linear, 240 * 400 * 4);
 
     char path[96];
-    snprintf(path, sizeof(path), "sdmc:/pokeplat_dumps/frame%04d_%s.raw", sVBlanks, name);
+    snprintf(path, sizeof(path), PORT_SD_TEST_DIR "/frame%04d_%s.raw", sVBlanks, name);
     FILE *f = fopen(path, "wb");
     if (f == NULL) {
         return;
@@ -584,7 +585,7 @@ static void DumpScreen(const Screen *s, const char *name)
 
 static void LoadTestScript(void)
 {
-    FILE *f = fopen("sdmc:/pokeplat_script.txt", "rb");
+    FILE *f = fopen(PORT_SD_TEST_SCRIPT, "rb");
     if (f == NULL) {
         return;
     }
@@ -593,13 +594,13 @@ static void LoadTestScript(void)
     text[n] = 0;
     fclose(f);
     InputScript_Parse(text);
-    mkdir("sdmc:/pokeplat_dumps", 0777);
-    /* Every run starts from sdmc:/pokeplat_test_save.sav if present, else
+    mkdir(PORT_SD_TEST_DIR, 0777);
+    /* Every run starts from sdmc:/pokehg_test_save.sav if present, else
      * without a save. */
-    remove("sdmc:/pokeplat_dumps/test.sav");
-    FILE *in = fopen("sdmc:/pokeplat_test_save.sav", "rb");
+    remove(PORT_SD_TEST_DIR "/test.sav");
+    FILE *in = fopen(PORT_SD_TEST_SAVE_IN, "rb");
     if (in != NULL) {
-        FILE *out = fopen("sdmc:/pokeplat_dumps/test.sav", "wb");
+        FILE *out = fopen(PORT_SD_TEST_DIR "/test.sav", "wb");
         static u8 buf[NTR_FILE_PIECE];
         size_t n;
         while (out != NULL && (n = fread(buf, 1, sizeof(buf), in)) > 0) {
@@ -1046,11 +1047,11 @@ int main(void)
     sTextBuf = C2D_TextBufNew(256);
 
     mkdir("sdmc:/3ds", 0777);
-    mkdir("sdmc:/3ds/pokeplat", 0777);
+    mkdir(PORT_SD_DIR, 0777);
     LoadTestScript();
-    Ntr_SetBackupFile(sTestScript ? "sdmc:/pokeplat_dumps/test.sav" : "sdmc:/3ds/pokeplat/pokeplat.sav");
+    Ntr_SetBackupFile(sTestScript ? PORT_SD_TEST_DIR "/test.sav" : PORT_SD_SAVE);
     if (!sTestScript) { /* test runs keep the defaults, to match the harness */
-        Port_SetSettingsFile("sdmc:/3ds/pokeplat/settings.txt");
+        Port_SetSettingsFile(PORT_SD_SETTINGS);
     }
     NtrFS_SetRoot("romfs:");
     if (sTestScript && InputScript_FsBench()) {
