@@ -808,10 +808,28 @@ typedef struct ExtCache {
 
 static ExtCache sExtCache[2][4];
 
+/* Whether this engine draws the bottom screen this frame. The sub engine (1) usually does, but the game can swap
+ * them (POWCNT, GX_DISP_SELECT_SUB_MAIN): HeartGold does on many screens. */
+static BOOL IsBottomEngine(int engine)
+{
+    return (engine == 1) == (Ntr_MainEngineOnTop() != FALSE);
+}
+
+/* The screen each engine's ExtCache was filled for (-1: none yet). */
+static s8 sExtCacheBottom[2] = { -1, -1 };
+
 /* Once per frame and engine. */
 static void TrackScroll(int engine, const Eng *e)
 {
     u32 now = Ntr_FramesEnded();
+    /* The engine moved to the other screen: what its ExtCache holds (columns found, decisions waiting to be confirmed,
+     * panel marks) was for the other screen's size and content. Each engine clears only its own entries: the two
+     * engines can be composed on two cores. */
+    s8 bottom = (s8)(IsBottomEngine(engine) ? 1 : 0);
+    if (sExtCacheBottom[engine] != bottom) {
+        memset(sExtCache[engine], 0, sizeof(sExtCache[engine]));
+        sExtCacheBottom[engine] = bottom;
+    }
     for (int bg = 0; bg < 4; bg++) {
         ScrollTrack *t = &sScroll[engine][bg];
         s32 x = e->bghofs[bg], y = e->bgvofs[bg];
