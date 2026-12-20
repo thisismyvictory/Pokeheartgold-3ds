@@ -14,6 +14,7 @@
  * top rows of 512x256 textures.
  */
 #include <string.h>
+#include <stdio.h>
 
 #include <3ds.h>
 #include <citro3d.h>
@@ -260,12 +261,37 @@ static void SetSourceOverImage(C3D_Tex *tex, C3D_Tex *below, int blend, int eva,
 
 /* Two triangles over r, with the texels of source mapping a and (for a
  * blend with a below image) b. */
+static int sCurW, sCurH;
+static FILE *sBottomDiagFile;
+static bool sBottomDiagOpenTried;
+static bool sBottomDiagHasSample;
+static bool sBottomDiagActive;
+static int sBottomDiagEngine;
+static int sBottomDiagOutW, sBottomDiagOutH, sBottomDiagSoftware, sBottomDiagDisplayMode;
+static const char *sBottomDiagFallback;
+static u32 sBottomDiagFrame;
+static unsigned sBottomDiagSampleCount, sBottomDiagRectCount;
+
+#define BOTTOM_DIAG_SAMPLE_LIMIT 24
+#define BOTTOM_DIAG_SAMPLE_INTERVAL 600
+#define BOTTOM_DIAG_RECT_LIMIT 2
+
 static void AddRect(const NtrRect *r, const Mapping *a, const Mapping *b)
 {
     if (sNumVerts + 6 > MAX_VERTS) {
         return;
     }
     float x0 = r->x0, y0 = r->y0, x1 = r->x1, y1 = r->y1;
+    if (sCurW == 320 && sCurH == 240) {
+        if (sBottomDiagActive && sBottomDiagFile != NULL && sBottomDiagRectCount < BOTTOM_DIAG_RECT_LIMIT) {
+            fprintf(sBottomDiagFile,
+                "bottom rect sample=%u frame=%lu engine=%d displayMode=%d input=(%d,%d)-(%d,%d) output=(%.0f,%.0f)-(%.0f,%.0f)\n",
+                sBottomDiagSampleCount, (unsigned long)sBottomDiagFrame, sBottomDiagEngine, sBottomDiagDisplayMode, r->x0, r->y0, r->x1, r->y1,
+                x0, y0, x1, y1);
+            fflush(sBottomDiagFile);
+            sBottomDiagRectCount++;
+        }
+    }
     float u0 = (x0 + a->offX) / a->texW, u1 = (x1 + a->offX) / a->texW;
     float v0 = 1.0f - (y0 + a->offY) / a->texH, v1 = 1.0f - (y1 + a->offY) / a->texH;
     float bu0 = 0, bu1 = 0, bv0 = 0, bv1 = 0;
@@ -326,6 +352,42 @@ static void SetBlend(int blend, int eva, int evb)
 
 void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
 {
+    sCurW = outW; sCurH = outH;
+    sBottomDiagActive = false;
+    if (outW == 320 && outH == 240) {
+        if (!sBottomDiagOpenTried) {
+            sBottomDiagOpenTried = true;
+            sBottomDiagFile = fopen("sdmc:/3ds/pokeplat/bottom_screen_diag.txt", "w");
+        }
+        if (sBottomDiagFile != NULL && sBottomDiagSampleCount < BOTTOM_DIAG_SAMPLE_LIMIT) {
+            u32 frame = Ntr_FramesEnded();
+            int software = (int)Gpu2D_UsedSoftware(engine);
+            const char *fallback = gNtrComposeFallback != NULL ? gNtrComposeFallback : "none";
+            bool isMainEngine = (engine == 0) == Ntr_MainEngineOnTop();
+            int displayMode = isMainEngine ? (int)((NTR_IO32(gNtrEngines[engine].io) >> 16) & 3) : -1;
+            bool stateChanged = !sBottomDiagHasSample || engine != sBottomDiagEngine || outW != sBottomDiagOutW || outH != sBottomDiagOutH
+                || software != sBottomDiagSoftware || displayMode != sBottomDiagDisplayMode
+                || strcmp(fallback, sBottomDiagFallback) != 0;
+            bool periodicSample = !sBottomDiagHasSample || frame - sBottomDiagFrame >= BOTTOM_DIAG_SAMPLE_INTERVAL;
+            if (stateChanged || periodicSample) {
+                sBottomDiagSampleCount++;
+                fprintf(sBottomDiagFile,
+                    "bottom sample=%u frame=%lu engine=%d out=%dx%d software=%d fallback=%s displayMode=%d\n",
+                    sBottomDiagSampleCount, (unsigned long)frame, engine, outW, outH, software, fallback, displayMode);
+                fflush(sBottomDiagFile);
+                sBottomDiagHasSample = true;
+                sBottomDiagEngine = engine;
+                sBottomDiagOutW = outW;
+                sBottomDiagOutH = outH;
+                sBottomDiagSoftware = software;
+                sBottomDiagDisplayMode = displayMode;
+                sBottomDiagFallback = fallback;
+                sBottomDiagFrame = frame;
+                sBottomDiagRectCount = 0;
+                sBottomDiagActive = true;
+            }
+        }
+    }
     EngineImages *s = &sEngines[engine];
     const NtrComposition *c = &s->comp;
     C3D_Tex *tex3d = Gpu3D_Texture();

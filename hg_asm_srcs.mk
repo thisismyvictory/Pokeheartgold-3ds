@@ -13,8 +13,6 @@ HG_ASM_SRCS := \
         lib/NitroSDK/asm/wvr_data.s \
         lib/asm/nnsys_data.s \
         lib/asm/nnsys_g2d_bss.s \
-        lib/asm/nnsys_g3d_snd_bss.s \
-        lib/asm/nnsys_snd_arc_strm_bss.s \
         lib/asm/nitro_sdk_data.s \
         asm/encounter_effect_data.s \
         asm/overlay_01_sprite_data.s \

@@ -417,10 +417,11 @@ static u32 ReadDSKeys(u32 held)
 
 static void InitScreen(Screen *s, gfxScreen_t screen, int width)
 {
+    int physW = (screen == GFX_TOP) ? 400 : 320;
     s->w = width;
     s->h = 240;
-    /* Screen framebuffers are rotated: 240 wide, `width` high. */
-    s->target = C3D_RenderTargetCreate(240, width, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    /* Screen framebuffers are rotated: 240 wide, `physW` high. */
+    s->target = C3D_RenderTargetCreate(240, physW, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     C3D_RenderTargetSetOutput(s->target, screen, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
 }
 
@@ -842,9 +843,8 @@ void NtrHost_VBlank(void)
     u32 held = hidKeysHeld();
     touchPosition touch;
     hidTouchRead(&touch);
-    /* The DS touch screen is the middle 256x192 of the bottom screen. */
-    int ox = (sBottom.w - DS_W) / 2, oy = (sBottom.h - DS_H) / 2;
-    BOOL touching = (held & KEY_TOUCH) && touch.px >= ox && touch.px < ox + DS_W && touch.py >= oy && touch.py < oy + DS_H;
+    /* The DS touch screen is scaled to fill the 320x240 bottom screen. */
+    int ox = (sBottom.w - DS_W) / 2, oy = (sBottom.h - DS_H) / 2; BOOL touching = (held & KEY_TOUCH) && touch.px >= ox && touch.px < ox + DS_W && touch.py >= oy && touch.py < oy + DS_H;
     u16 keys = (u16)ReadDSKeys(held);
     u16 tx = (u16)(touch.px - ox), ty = (u16)(touch.py - oy);
     if (sTestScript) {

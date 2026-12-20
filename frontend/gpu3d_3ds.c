@@ -906,7 +906,7 @@ static void SetupState(const Batch *b, int pass)
     } else {
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     }
-    C3D_AlphaTest(true, GPU_GREATER, sAlphaRef);
+    C3D_AlphaTest(true, GPU_GREATER, sAlphaRef < 7 ? 7 : sAlphaRef);
 #ifdef GPU3D_DEBUG_NO_DEPTH
     C3D_DepthTest(true, GPU_ALWAYS, GPU_WRITE_ALL);
 #else
@@ -981,7 +981,7 @@ static bool CreateTarget(int scale)
     if (!C3D_TexInitVRAM(&sTargetTex, TARGET_W * scale, TARGET_H * scale, GPU_RGBA8)) {
         return false;
     }
-    GPU_TEXTURE_FILTER_PARAM filter = scale > 1 ? GPU_LINEAR : GPU_NEAREST;
+    GPU_TEXTURE_FILTER_PARAM filter = GPU_NEAREST;
     C3D_TexSetFilter(&sTargetTex, filter, filter);
     C3D_TexSetWrap(&sTargetTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     sTarget = C3D_RenderTargetCreateFromTex(&sTargetTex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24_STENCIL8);
@@ -1008,10 +1008,20 @@ static bool DrawSlot(Slot *s)
     sClearDepth = s->clearDepth;
     sAlphaRef = s->alphaRef;
     sWBuffer = s->wBuffer;
-    if (sScale != sWantScale && !CreateTarget(sWantScale)) {
-        /* Not enough VRAM for the large target: stay at 1x. */
-        sWantScale = 1;
-        CreateTarget(1);
+    if (sScale != sWantScale) {
+        /* C3D_RenderTargetDelete aborts inside a frame: end it, change the
+         * target, begin the next (as the readback does). */
+        extern void HgDbgInt(const char *, int);
+        C3D_FrameEnd(0);
+        if (!CreateTarget(sWantScale)) {
+            /* Not enough VRAM for the large target: stay at 1x. */
+            HgDbgInt("T3D 2x no cabe, vramKB", (int)(vramSpaceFree() / 1024));
+            sWantScale = 1;
+            CreateTarget(1);
+        }
+        HgDbgInt("T3D escala", sScale);
+        HgDbgInt("T3D vramLibreKB", (int)(vramSpaceFree() / 1024));
+        C3D_FrameBegin(0);
     }
 
     /* Supersampled frames clear transparent pixels to black too, so edges

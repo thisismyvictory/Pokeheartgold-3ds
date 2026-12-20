@@ -29,14 +29,21 @@ APP_UNIQUE_ID := 0xB3D46
 MAKEROM ?= ../tools-host/makerom/makerom
 BANNERTOOL ?= ../tools-host/bannertool/bannertool
 
+# make HG_DEBUG=1 -> trazas y wraps de depuracion (hg_stubhit.c)
+HG_DEBUG ?= 0
+ifeq ($(HG_DEBUG),1)
+HG_DEBUG_CFLAGS := -DHG_DEBUG
+HG_DEBUG_LDFLAGS := -Wl,--wrap=OverlayManager_New -Wl,--wrap=Save_FileExists -Wl,--wrap=MainMenuUtil_StartFade -Wl,--wrap=IsPaletteFadeFinished -Wl,--wrap=OverlayManager_Delete -Wl,--wrap=CommState_SetError -Wl,--wrap=ShowCommunicationError -Wl,--wrap=PrintErrorMessageAndReset -Wl,--wrap=GF_AssertFail -Wl,--wrap=Destroy2DGfxResObjMan
+endif
+
 PREFIX := $(DEVKITPRO)/devkitARM/bin/arm-none-eabi-
 CC := $(PREFIX)gcc
 NM := $(PREFIX)nm
 LIBCTRU := $(DEVKITPRO)/libctru
 
 ARCH := -march=armv6k -mtune=mpcore -mfpu=vfp -mfloat-abi=hard -mtp=soft
-CFLAGS := $(COMMON_CFLAGS) $(EXTRA_CFLAGS) -O2 -g -ffunction-sections $(ARCH) -D__3DS__ $(INCLUDES) -I$(LIBCTRU)/include $(PREFIX_HEADER) -MMD -MP
-LDFLAGS := -Wl,--defsym=gMainMenuUtilSprites=gMainMenuUtilWork+0x34 -Wl,--defsym=gMainMenuUtilRenderer=gMainMenuUtilWork+0x38 -Wl,--defsym=gMainMenuUtilGiftSpriteWork=gMainMenuUtilWork+0x200 -Wl,--defsym=gMainMenuUtilVBlankWork=gMainMenuUtilWork+0xE80 -Wl,--defsym=gMainMenuUtilSprites=gMainMenuUtilWork+0x34 -Wl,--defsym=gMainMenuUtilRenderer=gMainMenuUtilWork+0x38 -Wl,--defsym=gMainMenuUtilGiftSpriteWork=gMainMenuUtilWork+0x200 -Wl,--defsym=gMainMenuUtilVBlankWork=gMainMenuUtilWork+0xE80 -Wl,--wrap=Destroy2DGfxResObjMan -Wl,--wrap=GF_AssertFail -Wl,--wrap=PrintErrorMessageAndReset -Wl,--wrap=ShowCommunicationError -Wl,--wrap=CommState_CheckLinkError -Wl,--wrap=CommState_GetErrorScreen -Wl,--wrap=CommState_SetError -Wl,--wrap=IsPaletteFadeFinished -Wl,--wrap=OverlayManager_Delete -Wl,--wrap=Save_FileExists -Wl,--wrap=MainMenuUtil_StartFade -Wl,--wrap=OverlayManager_New -specs=3dsx.specs -g $(ARCH) -Wl,--allow-multiple-definition -Wl,--no-wchar-size-warning -Wl,--no-enum-size-warning -Wl,-Map,$(BUILD)/$(TARGET).map -L$(LIBCTRU)/lib
+CFLAGS := $(HG_DEBUG_CFLAGS) $(COMMON_CFLAGS) $(EXTRA_CFLAGS) -O2 -g -ffunction-sections $(ARCH) -D__3DS__ $(INCLUDES) -I$(LIBCTRU)/include $(PREFIX_HEADER) -MMD -MP
+LDFLAGS := $(HG_DEBUG_LDFLAGS) -Wl,--defsym=gMainMenuUtilSprites=gMainMenuUtilWork+0x34 -Wl,--defsym=gMainMenuUtilRenderer=gMainMenuUtilWork+0x38 -Wl,--defsym=gMainMenuUtilGiftSpriteWork=gMainMenuUtilWork+0x200 -Wl,--defsym=gMainMenuUtilVBlankWork=gMainMenuUtilWork+0xE80 -specs=3dsx.specs -g $(ARCH) -Wl,--allow-multiple-definition -Wl,--no-wchar-size-warning -Wl,--no-enum-size-warning -Wl,-Map,$(BUILD)/$(TARGET).map -L$(LIBCTRU)/lib
 LIBS := -lcitro2d -lcitro3d -lctru -lstdc++ -lm
 
 FRONTEND_3DS := frontend/main_3ds.c frontend/gpu2d_3ds.c frontend/gpu3d_3ds.c frontend/input_script.c

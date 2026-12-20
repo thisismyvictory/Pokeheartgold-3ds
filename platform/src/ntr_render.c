@@ -1138,8 +1138,15 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
     u64 e0 = STAGE_TICKS();
     if (ox > 0) {
         {
+            BOOL isBlendBg = isMain && (((e->bldcnt >> 6) & 3) == 1) && ((e->bldcnt & (1 << bg)) != 0);
             int both = CountOpaqueBoth(ds, ds + W - 1, H, stride, clear);
             for (int side = 0; side < 2; side++) {
+                if (isBlendBg) {
+                    x.mode[side] = EXT_STRETCH;
+                    x.s1 = 0;
+                    x.s2 = W;
+                    continue;
+                }
                 BOOL background = EdgeIsBackground(CountOpaque(ds + (side ? W - 1 : 0), H, stride, clear), both, H);
                 if (!background || scrollX) {
                     /* (a scrolling layer was decoded across the whole width) */

@@ -1,3 +1,4 @@
+#ifdef HG_DEBUG
 #include <stdio.h>
 extern int svcOutputDebugString(const char *str, int length);
 
@@ -103,22 +104,6 @@ int __wrap_CommState_SetError(int k)
     return __real_CommState_SetError(k);
 }
 
-/* El port no tiene red: sin comprobación de errores de comunicación. */
-void __wrap_CommState_CheckLinkError(int unused)
-{
-    static int once;
-    (void)unused;
-    if (!once) {
-        once = 1;
-        HgDbg("CheckLinkError anulado");
-    }
-}
-
-unsigned char __wrap_CommState_GetErrorScreen(void)
-{
-    return 0;
-}
-
 extern void __real_ShowCommunicationError(int heap, unsigned error, unsigned code);
 void __wrap_ShowCommunicationError(int heap, unsigned error, unsigned code)
 {
@@ -149,3 +134,9 @@ void __wrap_Destroy2DGfxResObjMan(void *m)
     }
     __real_Destroy2DGfxResObjMan(m);
 }
+#else
+void HgStubHit(const char *n) { (void)n; }
+void HgDbg(const char *s) { (void)s; }
+void HgDbgInt(const char *s, int v) { (void)s; (void)v; }
+void HgScreenState(unsigned a, unsigned b, int c, int d) { (void)a; (void)b; (void)c; (void)d; }
+#endif
