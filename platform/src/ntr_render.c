@@ -804,7 +804,55 @@ typedef struct ExtCache {
     u8 mode[2]; /* left, right */
     s16 run[2]; /* what OuterRun returned */
     u32 searched[2];
+    /* Bottom screen: decisions that move content or show the map beside a still layer, waiting to be confirmed
+     * (ExtHold_Allows), for the sides and for the rows above and below. */
+    struct ExtHold {
+        u32 key, frame, confKey;
+        u8 count;
+        BOOL confValid;
+    } holdH, holdV;
 } ExtCache;
+
+/* A bottom screen decision that moves content (widening at a column or row inside the picture) or shows the map
+ * beside a layer that is not scrolling is only drawn once it has been the decision HOLD_FRAMES frames in a row: one
+ * frame of a screen being built (a palette fade, a tilemap half loaded) gives such decisions for a frame or two and
+ * flickered. Meanwhile the margins repeat the picture's edges, which moves nothing, and the layer is repainted every
+ * frame (ExtHold_Pending) so the decision gets confirmed even on a screen that then stays still. */
+#define HOLD_FRAMES 3
+
+static BOOL ExtHold_Allows(struct ExtHold *h, u32 key, u32 now)
+{
+    if (h->confValid && h->confKey == key) {
+        h->count = 0;
+        return TRUE;
+    }
+    if (h->count > 0 && h->key == key && h->frame == now) {
+        /* (a second ExtendLayer this frame: the late CPU composition) */
+    } else if (h->count > 0 && h->key == key && h->frame + 1 == now) {
+        h->count++;
+    } else {
+        h->key = key;
+        h->count = 1;
+    }
+    h->frame = now;
+    if (h->count >= HOLD_FRAMES) {
+        h->confValid = TRUE;
+        h->confKey = key;
+        h->count = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void ExtHold_Clear(struct ExtHold *h)
+{
+    h->count = 0;
+}
+
+static BOOL ExtHold_Pending(const struct ExtHold *h, u32 now)
+{
+    return h->count > 0 && now - h->frame <= 1;
+}
 
 static ExtCache sExtCache[2][4];
 
@@ -1236,6 +1284,22 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
                 }
             }
         }
+        if (IsBottomEngine(engine)) {
+            BOOL moves = (x.mode[0] == EXT_STRETCH && x.s1 > 0) || (x.mode[1] == EXT_STRETCH && x.s2 < W)
+                || (!scrollX && (x.mode[0] == EXT_WRAP || x.mode[1] == EXT_WRAP));
+            if (!moves) {
+                ExtHold_Clear(&cache->holdH);
+            } else if (!ExtHold_Allows(&cache->holdH, (u32)x.mode[0] | (u32)x.mode[1] << 2 | (u32)x.s1 << 4 | (u32)x.s2 << 13, now)) {
+                /* Not confirmed yet: repeat the edges (a scrolling layer keeps continuing its map). */
+                for (int side = 0; side < 2; side++) {
+                    if (x.mode[side] == EXT_STRETCH || (x.mode[side] == EXT_WRAP && !scrollX)) {
+                        x.mode[side] = EXT_STRETCH;
+                    }
+                }
+                x.s1 = 0;
+                x.s2 = W;
+            }
+        }
         if (!scrollX) {
             cache->mode[0] = x.mode[0];
             cache->mode[1] = x.mode[1];
@@ -1297,6 +1361,15 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
             v = -1;
         }
         x.t2 = v < 0 ? H : v + 1;
+        if (IsBottomEngine(engine)) {
+            BOOL moves = (x.mode[2] == EXT_STRETCH && x.t1 > 0) || (x.mode[3] == EXT_STRETCH && x.t2 < H);
+            if (!moves) {
+                ExtHold_Clear(&cache->holdV);
+            } else if (!ExtHold_Allows(&cache->holdV, (u32)x.mode[2] | (u32)x.mode[3] << 2 | (u32)x.t1 << 4 | (u32)x.t2 << 13, now)) {
+                x.t1 = 0; /* not confirmed yet: repeat the edge rows */
+                x.t2 = H;
+            }
+        }
     }
     if (x.mode[3] == EXT_WRAP) {
         for (int v = H; v < H + oy; v++) {
@@ -2290,6 +2363,13 @@ BOOL Ntr_ComposeBegin(int engine, NtrComposition *c)
 #else
         cs->reuse[bg] = cs->keyValid[bg] && cs->key[bg] == key;
 #endif
+        if (cs->reuse[bg]) {
+            const ExtCache *xc = &sExtCache[engine][bg];
+            u32 nowF = Ntr_FramesEnded();
+            if (ExtHold_Pending(&xc->holdH, nowF) || ExtHold_Pending(&xc->holdV, nowF)) {
+                cs->reuse[bg] = FALSE; /* its margins wait for a decision to be confirmed (ExtendLayer) */
+            }
+        }
         cs->key[bg] = key;
         cs->keyValid[bg] = TRUE;
         if (!cs->reuse[bg]) {
