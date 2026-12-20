@@ -30,6 +30,8 @@ extern u32 gPortAheadFrames;
 extern char gNtrFsSlowPath[24][48];
 extern u32 gNtrFsSlowVal[24][5], gNtrFsSlowCount;
 extern u32 gNtrFsPrefetched, gNtrFsPrefetchStop, gNtrFsPrefetchCount, gNtrFsPrefetchWhy, gNtrFsCacheKB;
+extern u32 gPortExtKey[24], gPortExtCnt[24]; /* ntr_render.c, ExtendLayer */
+extern u32 gPortEdgeKey[48], gPortEdgeCnt[48];
 static uint32_t sGcLast[GC_N];
 static u64 sSpuLast, sSpuTotal;
 static u32 sFramesSeen, sOver25, sOver34, sOver50;
@@ -66,7 +68,7 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v12: '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+        const char *h = "# frames.txt v13 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
                         "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n";
         fwrite(h, 1, strlen(h), f);
         sSdLogStarted = 1;
@@ -108,6 +110,34 @@ static void SdLogFlush(int summary)
             l = snprintf(line, sizeof(line), "# pesados: n=0\n");
         }
         fwrite(line, 1, (size_t)l, f);
+        for (int k = 0; k < 24; k++) {
+            if (gPortExtCnt[k] == 0) {
+                continue;
+            }
+            u32 q = gPortExtKey[k];
+            l = snprintf(line, sizeof(line),
+                "# ext_modos: motor%u bg%u abajo=%u panel=%u scrollX=%u scrollY=%u izq=%u der=%u dec=%u%u cache=%u hofs!=0:%u s1=%u frames=%lu (modo 0=estirar 1=continuar mapa 2=nada; tramo)\n",
+                (unsigned)(q & 1), (unsigned)((q >> 1) & 3), (unsigned)((q >> 14) & 1), (unsigned)((q >> 13) & 1), (unsigned)((q >> 3) & 1),
+                (unsigned)((q >> 4) & 1), (unsigned)((q >> 5) & 3), (unsigned)((q >> 7) & 3), (unsigned)((q >> 9) & 1), (unsigned)((q >> 10) & 1),
+                (unsigned)((q >> 11) & 1), (unsigned)((q >> 12) & 1), (unsigned)(q >> 16), (unsigned long)gPortExtCnt[k]);
+            if (l > 0 && l < (int)sizeof(line)) {
+                fwrite(line, 1, (size_t)l, f);
+            }
+        }
+        for (int k = 0; k < 48; k++) {
+            if (gPortEdgeCnt[k] == 0) {
+                continue;
+            }
+            u32 q = gPortEdgeKey[k];
+            l = snprintf(line, sizeof(line),
+                "# borde: motor%u bg%u lado%u fondo=%u scrollX=%u opaco=%u ambos=%u filas=%u-%u frames=%lu (cubos de 8 filas; 31=vacio; tramo)\n",
+                (unsigned)(q & 1), (unsigned)((q >> 1) & 3), (unsigned)((q >> 3) & 1), (unsigned)((q >> 4) & 1), (unsigned)((q >> 5) & 1),
+                (unsigned)((q >> 6) & 31), (unsigned)((q >> 11) & 31), (unsigned)((q >> 16) & 31), (unsigned)((q >> 21) & 31),
+                (unsigned long)gPortEdgeCnt[k]);
+            if (l > 0 && l < (int)sizeof(line)) {
+                fwrite(line, 1, (size_t)l, f);
+            }
+        }
         l = snprintf(line, sizeof(line), "# picos(busy>50ms): n=%lu (filas: frame_no frame busy game geo raster fs compose draw2d tex_decodes ktexels)\n", (unsigned long)sSpikeCount);
         fwrite(line, 1, (size_t)l, f);
         if (sSpikeLen > 0) {
@@ -141,6 +171,8 @@ static void SdLogFlush(int summary)
     memset(sHistFrame, 0, sizeof(sHistFrame));
     memset(sHistBusy, 0, sizeof(sHistBusy));
     memset(sHeavy, 0, sizeof(sHeavy));
+    memset(gPortExtCnt, 0, sizeof(gPortExtCnt));
+    memset(gPortEdgeCnt, 0, sizeof(gPortEdgeCnt));
 }
 
 static u32 SdLogBucket(u32 v10us)

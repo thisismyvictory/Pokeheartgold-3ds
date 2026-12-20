@@ -49,6 +49,7 @@
 #include "gpu2d_3ds.h"
 #include "gpu3d_3ds.h"
 #include "ntr_g3_internal.h"
+#include "port_watch.h"
 
 extern const unsigned char gGpu3DShader[];
 extern const unsigned gGpu3DShader_size;
@@ -688,7 +689,9 @@ static void WorkerMain(void *arg)
 static void WaitJob(Slot *s)
 {
     if (s->jobPending) {
+        PORT_SPIN(PW_RASTER3D_JOB, "raster3d_trabajo");
         LightEvent_Wait(&s->doneEv);
+        PORT_SPIN_END(PW_RASTER3D_JOB);
         s->jobPending = false;
     }
 }
@@ -939,11 +942,13 @@ void Gpu3D_ReadBack(void)
     /* Inside a frame citro3d only queues GPU work (it runs from
      * C3D_FrameEnd), so end the frame here, before any screen is drawn (so
      * nothing is shown), read back outside it, and start the next. */
+    PORT_SPIN(PW_GPU3D_READBACK, "gpu3d_lectura");
     C3D_FrameEnd(0);
     C3D_SyncDisplayTransfer((u32 *)sTarget->frameBuf.colorBuf, GX_BUFFER_DIM(TARGET_W * sScale, TARGET_H * sScale), sReadback,
         GX_BUFFER_DIM(TARGET_W, TARGET_H), TRANSFER_FLAGS(sScale > 1 ? GX_TRANSFER_SCALE_XY : GX_TRANSFER_SCALE_NO));
     GSPGPU_InvalidateDataCache(sReadback, TARGET_W * TARGET_H * 4);
     C3D_FrameBegin(0);
+    PORT_SPIN_END(PW_GPU3D_READBACK);
 
     for (int y = 0; y < sOutH; y++) {
         const u32 *src = sReadback + y * TARGET_W;

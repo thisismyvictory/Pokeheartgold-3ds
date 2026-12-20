@@ -84,6 +84,7 @@ PORT_SRCS := \
 	platform/src/ntr_raster.c \
 	platform/src/ntr_texdecode.c \
 	platform/src/ntr_os.c \
+	platform/src/port_watch.c \
 	platform/src/ntr_card.c \
 	platform/src/ntr_tp.c \
 	platform/src/ntr_crypto.c \

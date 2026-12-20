@@ -143,11 +143,13 @@ void OS_WaitIrq(BOOL clear, OSIrqMask irqFlags)
     }
     /* VBlank is the only interrupt source the port generates. */
     while (!(INTR_CHECK & irqFlags)) {
+        PORT_SPIN(PW_OS_WAITIRQ, "os_waitirq");
         EndFrame();
         if (!(irqFlags & OS_IE_V_BLANK)) {
             INTR_CHECK |= irqFlags;
         }
     }
+    PORT_SPIN_END(PW_OS_WAITIRQ);
 }
 
 /* A VBlank interrupt without a frame: what the DS does when a frame runs long

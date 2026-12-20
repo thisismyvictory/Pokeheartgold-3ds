@@ -3,11 +3,13 @@
 #ifndef PORT_SD_PATHS_H
 #define PORT_SD_PATHS_H
 
-#define PORT_SD_DIR "sdmc:/3ds/pokehg"
+/* The folder as FSUSER paths name it (no "sdmc:"), for the hang watcher, which writes without stdio. */
+#define PORT_SD_DIR_FS "/3ds/pokehg"
+#define PORT_SD_DIR "sdmc:" PORT_SD_DIR_FS
 #define PORT_SD_SAVE PORT_SD_DIR "/pokehg.sav"
 #define PORT_SD_SETTINGS PORT_SD_DIR "/settings.txt"
 #define PORT_SD_FRAMES PORT_SD_DIR "/frames.txt"
-#define PORT_SD_HANG PORT_SD_DIR "/cuelgue.txt"
+#define PORT_SD_HANG_FS PORT_SD_DIR_FS "/cuelgue.txt"
 #define PORT_SD_BOTTOM_DIAG PORT_SD_DIR "/bottom_screen_diag.txt"
 
 /* Test runs (frontend/main_3ds.c, LoadTestScript). */

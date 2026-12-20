@@ -9,11 +9,23 @@ ifeq ($(strip $(DEVKITPRO)),)
 $(error DEVKITPRO is not set. Install devkitPro with the 3ds-dev group: https://devkitpro.org/wiki/Getting_Started)
 endif
 
+# make PORT_FRAMELOG=1: the diagnostics build (frames.txt with SELECT+R, the hang watcher's cuelgue.txt, the
+# per-stage times), in its own build folder. The default build leaves them out.
+ifeq ($(PORT_FRAMELOG),1)
+BUILD := build-3ds-diag
+DIAG_CFLAGS := -DPORT_FRAMELOG
+else
 BUILD := build-3ds
+DIAG_CFLAGS :=
+endif
 include sources.mk
 .DEFAULT_GOAL := all
 
 TARGET := pokeplatinum
+ifeq ($(PORT_FRAMELOG),1)
+# Its own output too: with .SECONDARY a pokeplatinum.3dsx already there would stop the .elf from being rebuilt.
+TARGET := pokeplatinum-diag
+endif
 APP_TITLE := HeartGold 3HDS
 APP_DESCRIPTION := Pokemon HeartGold, native 3DS source port
 APP_AUTHOR := pokeplatinum port
@@ -42,7 +54,7 @@ NM := $(PREFIX)nm
 LIBCTRU := $(DEVKITPRO)/libctru
 
 ARCH := -march=armv6k -mtune=mpcore -mfpu=vfp -mfloat-abi=hard -mtp=soft
-CFLAGS := $(HG_DEBUG_CFLAGS) $(COMMON_CFLAGS) $(EXTRA_CFLAGS) -O2 -g -ffunction-sections $(ARCH) -D__3DS__ $(INCLUDES) -I$(LIBCTRU)/include $(PREFIX_HEADER) -MMD -MP
+CFLAGS := $(HG_DEBUG_CFLAGS) $(COMMON_CFLAGS) $(DIAG_CFLAGS) $(EXTRA_CFLAGS) -O2 -g -ffunction-sections $(ARCH) -D__3DS__ $(INCLUDES) -I$(LIBCTRU)/include $(PREFIX_HEADER) -MMD -MP
 LDFLAGS := $(HG_DEBUG_LDFLAGS) -Wl,--defsym=gMainMenuUtilSprites=gMainMenuUtilWork+0x34 -Wl,--defsym=gMainMenuUtilRenderer=gMainMenuUtilWork+0x38 -Wl,--defsym=gMainMenuUtilGiftSpriteWork=gMainMenuUtilWork+0x200 -Wl,--defsym=gMainMenuUtilVBlankWork=gMainMenuUtilWork+0xE80 -specs=3dsx.specs -g $(ARCH) -Wl,--allow-multiple-definition -Wl,--no-wchar-size-warning -Wl,--no-enum-size-warning -Wl,-Map,$(BUILD)/$(TARGET).map -L$(LIBCTRU)/lib
 LIBS := -lcitro2d -lcitro3d -lctru -lstdc++ -lm
 

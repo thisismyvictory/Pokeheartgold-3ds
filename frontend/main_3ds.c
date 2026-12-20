@@ -23,6 +23,7 @@
  * DSP1 homebrew dumps); without it the game runs silent.
  */
 #include <errno.h>
+#include <stdarg.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,7 +108,11 @@ typedef struct PortFrameLog {
 
 PortFrameLog gPortFrameLog = { 0x474f4c46 };
 static u64 sLastFlushTicks, sLastGeTicks, sLastRasterTicks, sLastFsTicks, sLastLzTicks, sLastSoundWaitTicks;
+/* frames.txt en la SD (SELECT+R) y el vigilante de cuelgues (cuelgue.txt): solo en la compilacion de diagnosticos,
+ * make PORT_FRAMELOG=1. */
+#ifdef PORT_FRAMELOG
 #include "framelog_sd.h"
+#endif
 
 static u16 To10Us(u64 ticks)
 {
@@ -197,14 +202,18 @@ static void FinishScreens(void)
         Gpu2D_EndEngine(1);
     } else {
         Gpu2D_Work(1);
+        PORT_SPIN(PW_WORKER2D_DONE, "hilo2d_trabajo");
         LightEvent_Wait(&sWorkDone);
+        PORT_SPIN_END(PW_WORKER2D_DONE);
         /* Both engines finished at once only when both have new layers:
          * otherwise handing one to the worker costs more than it saves. */
         if (Gpu2D_EngineHasNewLayers(0) && Gpu2D_EngineHasNewLayers(1)) {
             sWorkerJob = 1;
             LightEvent_Signal(&sWorkStart);
             Gpu2D_EndEngine(0);
+            PORT_SPIN(PW_WORKER2D_DONE2, "hilo2d_motor1");
             LightEvent_Wait(&sWorkDone);
+            PORT_SPIN_END(PW_WORKER2D_DONE2);
         } else {
             Gpu2D_EndEngine(0);
             Gpu2D_EndEngine(1);
@@ -473,7 +482,9 @@ static volatile bool sSaveQuit;
 
 static void SaveLock(void)
 {
+    PORT_SPIN(PW_LOCK_SAVE, "lock_guardado");
     LightLock_Lock(&sSaveLock);
+    PORT_SPIN_END(PW_LOCK_SAVE);
 }
 
 static void SaveUnlock(void)
@@ -634,6 +645,7 @@ static void BeginFrame(void)
     if (sFrameDue == 0 || now > sFrameDue + 2 * FRAME_TICKS) {
         sFrameDue = now; /* far behind (or the first frame): start over */
     }
+    PORT_SPIN(PW_C3D_FRAMEBEGIN, "c3d_framebegin");
     if (now < sFrameDue) {
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
         gPortWaitAheadTk += svcGetSystemTick() - now;
@@ -644,12 +656,14 @@ static void BeginFrame(void)
         gPortWaitBehindTk += svcGetSystemTick() - now;
         sFrameDue += FRAME_TICKS;
     }
+    PORT_SPIN_END(PW_C3D_FRAMEBEGIN);
     gPortDrawUs += (u64)(C3D_GetDrawingTime() * 1000.0f);
     gPortProcUs += (u64)(C3D_GetProcessingTime() * 1000.0f);
 }
 
 void NtrHost_VBlank(void)
 {
+    PORT_WATCH_BEAT();
     sVBlanks++;
     u64 gameEnd = svcGetSystemTick();
     if (!sAudioThreaded) {
@@ -748,7 +762,9 @@ void NtrHost_VBlank(void)
         C2D_Flush();
     }
     u64 drawEnd = svcGetSystemTick();
+    PORT_SPIN(PW_C3D_FRAMEEND, "c3d_frameend");
     C3D_FrameEnd(0);
+    PORT_SPIN_END(PW_C3D_FRAMEEND);
     u64 presentEnd = svcGetSystemTick();
     sAccPresent += svcGetSystemTick() - now;
     if (sTestScript && InputScript_Dump(sVBlanks)) {
@@ -794,9 +810,11 @@ void NtrHost_VBlank(void)
         sAccFrames = 0;
     }
 
+    PORT_SPIN(PW_APT_MAINLOOP, "apt_mainloop");
     if (!aptMainLoop()) {
         Quit();
     }
+    PORT_SPIN_END(PW_APT_MAINLOOP);
     u64 end = svcGetSystemTick();
     if (sFrameStart != 0) {
         u32 i = gPortFrameLog.count % FRAME_LOG;
@@ -829,7 +847,9 @@ void NtrHost_VBlank(void)
                 lastTex[k] = nowTex[k];
             }
         }
+#ifdef PORT_FRAMELOG
         SdLogAdd(i);
+#endif
         gPortFrameLog.count++;
     }
     sLastFlushTicks = gGpuFlushTicks;
@@ -872,7 +892,13 @@ static LightLock sFsLock;
 
 static void FsLock(void)
 {
+#ifdef PORT_FRAMELOG
+    /* Llamador: la funcion del juego que llamo a FS_ReadFile, FS_OpenFile... (ntr_sys.c). */
+    extern void *gNtrFsLockCaller;
+    PORT_SPIN_FROM(PW_LOCK_FS, "lock_fs", gNtrFsLockCaller);
+#endif
     LightLock_Lock(&sFsLock);
+    PORT_SPIN_END(PW_LOCK_FS);
 }
 
 static void FsUnlock(void)
@@ -1010,8 +1036,156 @@ static Result MountRomfs(void)
     return rc;
 }
 
+/* Vigilante de cuelgues (diag46) ------------------------------------------- */
+#ifdef PORT_FRAMELOG
+
+/* Un hilo mira cada 500 ms el latido del hilo principal (sube una vez por
+ * frame en NtrHost_VBlank). Si lleva 3 s sin cambiar, escribe
+ * cuelgue.txt (PORT_SD_HANG_FS) con la espera en curso y el anillo de las
+ * ultimas marcas (platform/include/port_watch.h), y lo reescribe cada 2 s
+ * mientras siga parado. Escribe con FSUSER directamente, sin stdio, por si
+ * el hilo principal se ha quedado con algun cerrojo de newlib. Solo lee el
+ * estado del juego: no cambia su comportamiento.
+ *
+ * El PC del hilo principal no se puede leer: libctru no tiene
+ * svcGetThreadContext, y svcGetDebugThreadContext necesita depurar el
+ * proceso (svcDebugActiveProcess), lo que pararia tambien este hilo. En su
+ * lugar cada marca guarda la direccion de retorno de la funcion del bucle
+ * (para addr2line con el .elf). */
+#define WATCH_PATH PORT_SD_HANG_FS
+#define WATCH_STALL_MS 3000
+#define WATCH_REWRITE_MS 2000
+
+static char sWatchBuf[8192];
+static u32 sWatchLen;
+
+static void WatchPrintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void WatchPrintf(const char *fmt, ...)
+{
+    if (sWatchLen >= sizeof(sWatchBuf) - 1) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(sWatchBuf + sWatchLen, sizeof(sWatchBuf) - sWatchLen, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        sWatchLen += (u32)n;
+        if (sWatchLen > sizeof(sWatchBuf) - 1) {
+            sWatchLen = sizeof(sWatchBuf) - 1;
+        }
+    }
+}
+
+static void WatchSave(void)
+{
+    Handle file;
+    if (R_FAILED(FSUSER_OpenFileDirectly(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, WATCH_PATH),
+            FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
+        return;
+    }
+    u32 written = 0;
+    FSFILE_SetSize(file, 0);
+    FSFILE_Write(file, &written, 0, sWatchBuf, sWatchLen, FS_WRITE_FLUSH);
+    FSFILE_Close(file);
+}
+
+static u32 WatchMs(u64 ticks)
+{
+    return (u32)(ticks / (SYSCLOCK_ARM11 / 1000));
+}
+
+static u32 WatchAgoMs(u64 now, u64 then)
+{
+    return then != 0 && now > then ? WatchMs(now - then) : 0;
+}
+
+/* stall: ticks desde el ultimo cambio del latido; resumed: 0, o los ms que estuvo parado si ya siguio. */
+static void WatchReport(u64 now, u64 stall, u32 resumedMs, u32 itersDelta, u64 soundDelta)
+{
+    extern u64 gNtrSoundWaitTicks;
+    PortWatchState *w = &gPortWatch;
+    sWatchLen = 0;
+    WatchPrintf("# cuelgue.txt (diag46): vigilante del hilo principal\n");
+    if (resumedMs != 0) {
+        WatchPrintf("estado: el juego siguio tras %lu ms parado (no era un cuelgue permanente)\n", (unsigned long)resumedMs);
+    } else {
+        WatchPrintf("estado: parado\n");
+    }
+    WatchPrintf("latido=%lu, sin cambios desde hace %lu ms\n", (unsigned long)w->heartbeat, (unsigned long)WatchMs(stall));
+    if (w->curActive) {
+        WatchPrintf("espera_actual: id=%lu nombre=%s llamador=0x%08lx desde_hace=%lu ms vueltas=%lu (+%lu en el ultimo 0,5 s) "
+                    "latido_al_entrar=%lu larga=%lu\n",
+            (unsigned long)w->curId, w->curName ? w->curName : "?", (unsigned long)w->curCaller,
+            (unsigned long)WatchAgoMs(now, w->curStart), (unsigned long)w->curIters, (unsigned long)itersDelta,
+            (unsigned long)w->curBeat, (unsigned long)w->curLong);
+    } else {
+        WatchPrintf("espera_actual: ninguna (el hilo principal esta fuera de las esperas conocidas)\n");
+    }
+    WatchPrintf("ultima_salida: id=%lu nombre=%s hace=%lu ms\n", (unsigned long)w->endId, w->endName ? w->endName : "-",
+        (unsigned long)WatchAgoMs(now, w->endTick));
+    WatchPrintf("sonido: espera_total=%lu ms (+%lu ms en el ultimo 0,5 s)\n", (unsigned long)WatchMs(gNtrSoundWaitTicks),
+        (unsigned long)WatchMs(soundDelta));
+    WatchPrintf("pc_hilo_principal: no disponible (sin svcGetThreadContext; ver main_3ds.c)\n");
+    WatchPrintf("# anillo, de la mas antigua a la mas reciente\n");
+    WatchPrintf("# n tipo id nombre llamador latido_ini latido_fin entradas vueltas inicio_hace_ms fin_hace_ms\n");
+    u32 head = w->head;
+    u32 count = head < PORT_WATCH_RING ? head : PORT_WATCH_RING;
+    for (u32 k = head - count; k != head; k++) {
+        const PortWatchMark *m = &w->ring[k % PORT_WATCH_RING];
+        WatchPrintf("%lu %s %lu %s 0x%08lx %lu %lu %lu %lu %lu %lu\n", (unsigned long)k, m->kind ? "larga" : "espera",
+            (unsigned long)m->id, m->name ? m->name : "?", (unsigned long)m->caller, (unsigned long)m->beat,
+            (unsigned long)m->lastBeat, (unsigned long)m->enters, (unsigned long)m->iters,
+            (unsigned long)WatchAgoMs(now, m->first), (unsigned long)WatchAgoMs(now, m->last));
+    }
+    WatchSave();
+}
+
+static void WatchMain(void *arg)
+{
+    (void)arg;
+    extern u64 gNtrSoundWaitTicks;
+    u32 lastBeat = gPortWatch.heartbeat;
+    u64 lastChange = svcGetSystemTick(), lastWrite = 0;
+    u32 lastIters = gPortWatch.curIters;
+    u64 lastSound = gNtrSoundWaitTicks;
+    BOOL reported = FALSE;
+    for (;;) {
+        svcSleepThread(500 * 1000000LL);
+        u64 now = svcGetSystemTick();
+        u32 beat = gPortWatch.heartbeat;
+        u32 iters = gPortWatch.curIters;
+        u64 sound = gNtrSoundWaitTicks;
+        if (beat != lastBeat) {
+            if (reported) {
+                WatchReport(now, 0, WatchAgoMs(now, lastChange), 0, 0);
+                reported = FALSE;
+            }
+            lastBeat = beat;
+            lastChange = now;
+        } else if (WatchMs(now - lastChange) >= WATCH_STALL_MS && (!reported || WatchMs(now - lastWrite) >= WATCH_REWRITE_MS)) {
+            WatchReport(now, now - lastChange, 0, iters - lastIters, sound - lastSound);
+            reported = TRUE;
+            lastWrite = now;
+        }
+        lastIters = iters;
+        lastSound = sound;
+    }
+}
+
+static void StartWatch(void)
+{
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    /* Mas prioridad que el hilo principal y en su nucleo: si este gira sin
+     * ceder, el vigilante igual despierta (casi siempre dormido). */
+    (void)threadCreate(WatchMain, NULL, 16 * 1024, prio - 2 >= 0x18 ? prio - 2 : 0x18, 0, true);
+}
+#endif /* PORT_FRAMELOG */
+
 int main(void)
 {
+    PortWatch_SetMainThread();
 #ifndef PORT_NO_SPEEDUP
     osSetSpeedupEnable(true);
 #endif
@@ -1062,6 +1236,9 @@ int main(void)
     StartFiles(isNew3DS);
     StartSaveWriter(isNew3DS);
     StartSound(!sTestScript || InputScript_RealtimeAudio());
+#ifdef PORT_FRAMELOG
+    StartWatch();
+#endif
 
     NitroMain(); /* never returns */
     return 0;

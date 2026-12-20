@@ -367,6 +367,9 @@ void NtrHost_VBlank(void);
 u64 NtrHost_Ticks(void);
 u64 NtrHost_TicksPerSecond(void);
 
+/* Vigilante de cuelgues: PORT_SPIN en las esperas (solo con -DPORT_FRAMELOG). */
+#include "port_watch.h"
+
 /* Time spent in the 3D rasterizer (NtrHost_Ticks units), for profiling;
  * the time in the geometry engine's command blocks. */
 extern u64 gNtrRasterTicks;

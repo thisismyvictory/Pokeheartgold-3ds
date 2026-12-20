@@ -1,6 +1,85 @@
 --- a/snd_command.c
 +++ b/snd_command.c
-@@ -491,7 +491,7 @@
+@@ -117,10 +117,12 @@
+ 
+     if (flags & SND_COMMAND_BLOCK) {
+         while (sFinishedTag == SNDi_GetFinishedCommandTag()) {
++            PORT_SPIN(PW_SND_RECV_BLOCK, "snd_recv_block");
+             (void)OS_RestoreInterrupts(bak_psr);
+             OS_SpinWait(100);
+             bak_psr = OS_DisableInterrupts();
+         }
++        PORT_SPIN_END(PW_SND_RECV_BLOCK);
+     } else {
+         if (sFinishedTag == SNDi_GetFinishedCommandTag()) {
+             (void)OS_RestoreInterrupts(bak_psr);
+@@ -181,9 +183,11 @@
+     RequestCommandProc();
+ 
+     do {
++        PORT_SPIN(PW_SND_ALLOC_CMD, "snd_alloc_cmd");
+         (void)SND_RecvCommandReply(SND_COMMAND_BLOCK);
+         command = AllocCommand();
+     } while (command == NULL);
++    PORT_SPIN_END(PW_SND_ALLOC_CMD);
+ 
+     return command;
+ }
+@@ -225,8 +229,10 @@
+         }
+ 
+         do {
++            PORT_SPIN(PW_SND_FLUSH_QUEUE, "snd_flush_cola");
+             (void)SND_RecvCommandReply(SND_COMMAND_BLOCK);
+         } while (sWaitingCommandListCount >= SND_PXI_FIFO_MESSAGE_BUFSIZE);
++        PORT_SPIN_END(PW_SND_FLUSH_QUEUE);
+ 
+         if (sReserveList == NULL) {
+             (void)OS_RestoreInterrupts(bak_psr);
+@@ -244,6 +250,7 @@
+         while (sWaitingCommandListCount >= SND_PXI_FIFO_MESSAGE_BUFSIZE ||
+                PXI_SendWordByFifo(PXI_FIFO_TAG_SOUND, (u32)sReserveList, FALSE) < 0) {
+ 
++            PORT_SPIN(PW_SND_FLUSH_PXI, "snd_flush_pxi");
+             (void)OS_RestoreInterrupts(bak_psr);
+             (void)SND_RecvCommandReply(SND_COMMAND_NOBLOCK);
+             bak_psr = OS_DisableInterrupts();
+@@ -252,10 +259,12 @@
+ 
+             if (sReserveList == NULL) {
+ 
++                PORT_SPIN_END(PW_SND_FLUSH_PXI);
+                 (void)OS_RestoreInterrupts(bak_psr);
+                 return TRUE;
+             }
+         }
++        PORT_SPIN_END(PW_SND_FLUSH_PXI);
+     }
+ 
+     sWaitingCommandListQueue[sWaitingCommandListQueueWrite] = sReserveList;
+@@ -294,8 +303,10 @@
+     RequestCommandProc();
+ 
+     while (!SND_IsFinishedCommandTag(tag)) {
++        PORT_SPIN(PW_SND_WAIT_PROC, "snd_wait_proc");
+         (void)SND_RecvCommandReply(SND_COMMAND_BLOCK);
+     }
++    PORT_SPIN_END(PW_SND_WAIT_PROC);
+ }
+ 
+ void SND_WaitForFreeCommand (int count)
+@@ -320,8 +331,10 @@
+     RequestCommandProc();
+ 
+     do {
++        PORT_SPIN(PW_SND_WAIT_FREE, "snd_wait_free");
+         (void)SND_RecvCommandReply(SND_COMMAND_BLOCK);
+     } while (SND_CountFreeCommand() < count);
++    PORT_SPIN_END(PW_SND_WAIT_FREE);
+ }
+ 
+ u32 SND_GetCurrentCommandTag (void)
+@@ -491,7 +504,7 @@
                  break;
              case SND_COMMAND_SETUP_CHANNEL_PCM:
                  SND_SetupChannelPcm((int)UNPACK_COMMAND(command.arg[0], 0, 16),
@@ -9,7 +88,7 @@
                                      (SNDWaveFormat)UNPACK_COMMAND(command.arg[3], 24, 2),
                                      (SNDChannelLoop)UNPACK_COMMAND(command.arg[3], 26, 2),
                                      (int)UNPACK_COMMAND(command.arg[3], 0, 16),
-@@ -585,7 +585,9 @@
+@@ -585,7 +598,9 @@
      SNDi_CallAlarmHandler((int)data);
  #else
  
@@ -20,3 +99,25 @@
          result = OS_SendMessage(&sCommandMesgQueue, (OSMessage)data, OS_MESSAGE_NOBLOCK);
          SDK_ASSERTMSG(result, "Failed OS_SendMessage");
      } else {
+@@ -609,8 +624,10 @@
+ #ifdef SDK_ARM9
+     if (IsCommandAvailable()) {
+         while (!PXI_IsCallbackReady(PXI_FIFO_TAG_SOUND, PXI_PROC_ARM7)) {
++            PORT_SPIN(PW_SND_INIT_PXI, "snd_init_pxi");
+             OS_SpinWait(100);
+         }
++        PORT_SPIN_END(PW_SND_INIT_PXI);
+     }
+ #endif
+ }
+@@ -619,8 +636,9 @@
+     static void RequestCommandProc (void)
+     {
+         while (PXI_SendWordByFifo(PXI_FIFO_TAG_SOUND, SND_MSG_REQUEST_COMMAND_PROC, FALSE) < 0) {
+-
++            PORT_SPIN(PW_SND_REQ_PROC, "snd_req_proc");
+         }
++        PORT_SPIN_END(PW_SND_REQ_PROC);
+     }
+ 
+     static SNDCommand * AllocCommand (void)

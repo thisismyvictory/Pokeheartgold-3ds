@@ -18,6 +18,13 @@
  * when built with -DNTR_PROFILE_STAGES. */
 u64 gNtrRenderTicks[2][3]; /* per engine: BG lines, OBJ lines, composition */
 u64 gNtrExtTicks[4]; /* composition: column search, columns, rows, regions and passes */
+/* Diagnosticos de frames.txt (frontend/framelog_sd.h, SELECT+R): solo en la compilacion con -DPORT_FRAMELOG, que
+ * tambien mide los tiempos por etapa. */
+#ifdef PORT_FRAMELOG
+#ifndef NTR_PROFILE_STAGES
+#define NTR_PROFILE_STAGES
+#endif
+#endif
 #ifdef NTR_PROFILE_STAGES
 #define STAGE_TICKS() NtrHost_Ticks()
 #else
@@ -1249,6 +1256,23 @@ static BOOL ExtendRow(const Eng *e, int bg, int type, BOOL isMain, const LineFor
 
 /* Fills the output image of a layer beside its decoded DS picture. Returns
  * whether that added opaque pixels. */
+#ifdef PORT_FRAMELOG
+u32 gPortEdgeKey[48], gPortEdgeCnt[48]; /* diag: decisiones de borde horizontal (framelog_sd.h, "# borde") */
+u32 gPortExtKey[24], gPortExtCnt[24]; /* diag: decisiones horizontales de ExtendLayer ("# ext_modos") */
+
+static void DiagCount(u32 *keys, u32 *counts, int n, u32 key)
+{
+    int k = 0;
+    while (k < n && counts[k] != 0 && keys[k] != key) {
+        k++;
+    }
+    if (k < n) {
+        keys[k] = key;
+        counts[k]++;
+    }
+}
+#endif
+
 static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain, const LineFormat *f, u16 *img, int stride, int outW,
     int outH, u16 *tmp)
 {
@@ -1305,6 +1329,20 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
                 }
                 int edgeOpq = CountOpaque(ds + (side ? W - 1 : 0), H, stride, clear);
                 BOOL background = EdgeIsBackground(edgeOpq, both, H);
+#ifdef PORT_FRAMELOG
+                {
+                    int q0 = H, q1 = -1;
+                    for (int vv = 0; vv < H; vv++) {
+                        if (ds[vv * stride + (side ? W - 1 : 0)] != clear) {
+                            q0 = vv < q0 ? vv : q0;
+                            q1 = vv;
+                        }
+                    }
+                    DiagCount(gPortEdgeKey, gPortEdgeCnt, 48,
+                        (u32)engine | (u32)bg << 1 | (u32)side << 3 | (u32)(background != 0) << 4 | (u32)(scrollX != 0) << 5
+                            | (u32)(edgeOpq >> 3) << 6 | (u32)(both >> 3) << 11 | (u32)(q0 >> 3) << 16 | (u32)(q1 < 0 ? 31 : q1 >> 3) << 21);
+                }
+#endif
                 if (panel) {
                     /* Repeat each row's edge column (s1 = 0, s2 = W): the frame stays where it is on the DS and the
                      * margin takes its colour, like the margins above and below. */
@@ -1377,6 +1415,12 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
         }
         u64 e1 = STAGE_TICKS();
         gNtrExtTicks[0] += e1 - e0;
+#ifdef PORT_FRAMELOG
+        DiagCount(gPortExtKey, gPortExtCnt, 24,
+            (u32)engine | (u32)bg << 1 | (u32)(scrollX != 0) << 3 | (u32)(scrollY != 0) << 4 | (u32)x.mode[0] << 5 | (u32)x.mode[1] << 7
+                | (u32)(decodedL != 0) << 9 | (u32)(decodedR != 0) << 10 | (u32)(cache->valid != 0) << 11 | (u32)(e->bghofs[bg] != 0) << 12
+                | (u32)(panel != 0) << 13 | (u32)IsBottomEngine(engine) << 14 | (u32)(x.mode[0] == EXT_STRETCH ? x.s1 : 0) << 16);
+#endif
         for (int v = r0; v < r1; v++) {
             any |= ExtendRow(e, bg, type, isMain, f, &x, img + (oy + v) * stride, ox, v, tmp, decodedL, decodedR);
         }

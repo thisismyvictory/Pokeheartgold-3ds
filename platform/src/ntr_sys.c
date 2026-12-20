@@ -287,9 +287,17 @@ void NtrFS_SetLock(void (*lock)(void), void (*unlock)(void))
     sFsUnlock = unlock;
 }
 
-static inline void Lock(void)
+#ifdef PORT_FRAMELOG
+/* Vigilante: la funcion que llamo a la de FS que toma el cerrojo (Lock se integra en ella), para la marca lock_fs. */
+void *gNtrFsLockCaller;
+#endif
+
+static inline __attribute__((always_inline)) void Lock(void)
 {
     if (sFsLock != NULL) {
+#ifdef PORT_FRAMELOG
+        gNtrFsLockCaller = __builtin_return_address(0);
+#endif
         sFsLock();
     }
 }
