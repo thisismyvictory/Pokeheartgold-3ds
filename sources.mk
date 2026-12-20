@@ -154,32 +154,32 @@ GAME_CFLAGS := -fms-extensions -Wno-error=implicit-int -Wno-implicit-int -Wno-er
 $(GAMESRC_DIR)/%.c: $(DECOMP)/src/%.c $$(wildcard patches/$$*.c.patch)
 	@mkdir -p $(dir $@)
 	cp $< $@
-	@p=patches/$*.c.patch; if [ -f $$p ]; then patch -s $@ < $$p; fi
+	@p=patches/$*.c.patch; if [ -f $$p ]; then patch -s $@ < $$p || { rm -f $@; exit 1; }; fi
 
 # Copy a decomp library source.
 $(GAMESRC_DIR)/lib/%.c: $(DECOMP)/lib/%.c $$(wildcard patches/lib/$$*.c.patch)
 	@mkdir -p $(dir $@)
 	cp $< $@
-	@p=patches/lib/$*.c.patch; if [ -f $$p ]; then patch -s $@ < $$p; fi
+	@p=patches/lib/$*.c.patch; if [ -f $$p ]; then patch -s $@ < $$p || { rm -f $@; exit 1; }; fi
 
 # Copy a NitroSDK source without its assembly routines.
 $(SDKSRC_DIR)/%.c: $(NITROSDK)/libraries/%.c tools/strip_asm.py $$(wildcard patches/nitrosdk/$$(notdir $$*).c.patch)
 	@mkdir -p $(dir $@)
 	python3 -I tools/strip_asm.py $< $@
-	@p=patches/nitrosdk/$(notdir $*).c.patch; if [ -f $$p ]; then patch -s $@ < $$p; fi
+	@p=patches/nitrosdk/$(notdir $*).c.patch; if [ -f $$p ]; then patch -s $@ < $$p || { rm -f $@; exit 1; }; fi
 
 # Copy a NitroSystem source and apply its patch from patches/nitrosystem/.
 $(NNSSRC_DIR)/%.c: $(NITROSYSTEM)/libraries/%.c $$(wildcard patches/nitrosystem/$$(notdir $$*).c.patch)
 	@mkdir -p $(dir $@)
 	cp $< $@
-	@p=patches/nitrosystem/$(notdir $*).c.patch; if [ -f $$p ]; then patch -s $@ < $$p; fi
+	@p=patches/nitrosystem/$(notdir $*).c.patch; if [ -f $$p ]; then patch -s $@ < $$p || { rm -f $@; exit 1; }; fi
 	@# NNS_*_INLINE already means "static inline" here; GCC rejects a second static.
 	perl -pi -e 's/\bstatic\b(.*?\bNNS_[A-Z0-9]*_?INLINE\b)/$$1/g' $@
 
 $(BUILD)/patched/%: $(DECOMP)/% patches/%.patch
 	@mkdir -p $(dir $@)
 	cp $< $@
-	patch -s $@ < patches/$*.patch
+	patch -s $@ < patches/$*.patch || { rm -f $@; exit 1; }
 
 # The trainer AI scripts (assembler data in the decomp), as a C array. Needs a
 # host clang that can assemble ARM (any stock clang).
