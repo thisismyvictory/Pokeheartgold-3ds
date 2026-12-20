@@ -804,6 +804,11 @@ typedef struct ExtCache {
     u8 mode[2]; /* left, right */
     s16 run[2]; /* what OuterRun returned */
     u32 searched[2];
+    /* The last frame the layer was recognised as the Bag's panel (IsButtonPanel / IsUseItemPanel), with its BGCNT and
+     * HOFS then: a button being pressed or a palette fade breaks the signature for a frame or a few. */
+    BOOL panelSeen;
+    u32 panelFrame;
+    u16 panelCnt, panelHofs;
     /* Bottom screen: decisions that move content or show the map beside a still layer, waiting to be confirmed
      * (ExtHold_Allows), for the sides and for the rows above and below. */
     struct ExtHold {
@@ -853,6 +858,8 @@ static BOOL ExtHold_Pending(const struct ExtHold *h, u32 now)
 {
     return h->count > 0 && now - h->frame <= 1;
 }
+
+#define PANEL_HOLD_FRAMES 4 /* a panel seen this recently, with the same BGCNT and HOFS, still is one */
 
 static ExtCache sExtCache[2][4];
 
@@ -1089,6 +1096,45 @@ static int CountOpaqueBoth(const u16 *a, const u16 *b, int n, int step, u16 clea
 
 /* Whether a layer is a background on one side, from its edge pixels: it
  * fills half the edge, or is a band reaching the opposite edge too. */
+/* The Bag's button panel in battle (battle_bag_menu.c: bottom screen BG2, a 512x512 map; X = 0x100 for the item
+ * list, Y = 0x100 for the "use item" page) is a grid of framed buttons, not a background that goes on past the
+ * picture: widening it moves the frame to the screen edge, and wrapping its wide map shows buttons the DS never
+ * displays. Recognised by the shape of its frame, not by its colours: on rows 20 and 96 the edge column has one colour
+ * and the next two another, mirrored on the right, the same two colours on both rows. */
+static BOOL FramedEdges(const u16 *p, u16 edge, u16 inner)
+{
+    return p[0] == edge && p[1] == inner && p[2] == inner && p[W - 1] == edge && p[W - 2] == inner && p[W - 3] == inner;
+}
+
+static BOOL IsButtonPanel(const u16 *ds, int stride, u16 clear)
+{
+    const u16 *r20 = ds + 20 * stride, *r96 = ds + 96 * stride;
+    u16 edge = r20[0], inner = r20[1];
+    return edge != clear && inner != clear && edge != inner && FramedEdges(r20, edge, inner) && FramedEdges(r96, edge, inner);
+}
+
+/* The Bag's "use item" page (the same BG2, scrolled to its lower half): a plain frame of the edge colour, four
+ * columns wide, down both edges on rows 20 and 96, and the framed USE and CANCEL buttons at the bottom (row 168: the
+ * edge colour, then two columns of another, mirrored on the right). */
+static BOOL IsUseItemPanel(const u16 *ds, int stride, u16 clear)
+{
+    static const int rows[2] = { 20, 96 };
+    u16 edge = ds[20 * stride];
+    if (edge == clear) {
+        return FALSE;
+    }
+    for (int i = 0; i < 2; i++) {
+        const u16 *p = ds + rows[i] * stride;
+        for (int k = 0; k < 4; k++) {
+            if (p[k] != edge || p[W - 1 - k] != edge) {
+                return FALSE;
+            }
+        }
+    }
+    const u16 *p = ds + 168 * stride;
+    return p[1] != clear && p[1] != edge && FramedEdges(p, edge, p[1]);
+}
+
 static BOOL EdgeIsBackground(int opaque, int both, int n)
 {
     return opaque * 2 >= n || (both > 0 && both * 2 >= opaque);
@@ -1229,6 +1275,23 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
     u32 now = Ntr_FramesEnded();
     BOOL wideMap = type == BGTYPE_TEXT && ((e->bgcnt[bg] >> 14) & 1);
     u64 e0 = STAGE_TICKS();
+    /* The Bag's panel (bottom screen BG2): its margins repeat its edges on all four sides. Kept for PANEL_HOLD_FRAMES
+     * after the last real match while BGCNT and HOFS stay the same. Also while "scrolling": the Bag changes page with a
+     * jump of its 512x512 map, and continuing the map would show the neighbouring page for SCROLL_FRAMES; a real
+     * smooth scroll moves the frame off the pixels the signatures check. */
+    BOOL panel = FALSE;
+    if (IsBottomEngine(engine) && bg == 2) {
+        if (IsButtonPanel(ds, stride, clear) || IsUseItemPanel(ds, stride, clear)) {
+            panel = TRUE;
+            cache->panelSeen = TRUE;
+            cache->panelFrame = now;
+            cache->panelCnt = e->bgcnt[bg];
+            cache->panelHofs = e->bghofs[bg];
+        } else if (cache->panelSeen && now - cache->panelFrame < PANEL_HOLD_FRAMES && cache->panelCnt == e->bgcnt[bg]
+            && cache->panelHofs == e->bghofs[bg]) {
+            panel = TRUE;
+        }
+    }
     if (ox > 0) {
         {
             BOOL isBlendBg = isMain && (((e->bldcnt >> 6) & 3) == 1) && ((e->bldcnt & (1 << bg)) != 0);
@@ -1242,6 +1305,13 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
                 }
                 int edgeOpq = CountOpaque(ds + (side ? W - 1 : 0), H, stride, clear);
                 BOOL background = EdgeIsBackground(edgeOpq, both, H);
+                if (panel) {
+                    /* Repeat each row's edge column (s1 = 0, s2 = W): the frame stays where it is on the DS and the
+                     * margin takes its colour, like the margins above and below. */
+                    x.mode[side] = EXT_STRETCH;
+                    cache->searched[side] = now - SEARCH_FRAMES;
+                    continue;
+                }
                 if (!background || scrollX) {
                     /* (a scrolling layer was decoded across the whole width) */
                     x.mode[side] = background ? EXT_WRAP : EXT_NONE;
@@ -1284,7 +1354,7 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
                 }
             }
         }
-        if (IsBottomEngine(engine)) {
+        if (IsBottomEngine(engine) && !panel) {
             BOOL moves = (x.mode[0] == EXT_STRETCH && x.s1 > 0) || (x.mode[1] == EXT_STRETCH && x.s2 < W)
                 || (!scrollX && (x.mode[0] == EXT_WRAP || x.mode[1] == EXT_WRAP));
             if (!moves) {
@@ -1324,8 +1394,9 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
     }
     u64 e2 = STAGE_TICKS();
     size_t rowBytes = (size_t)outW * 2;
-    if (scrollY) {
-        /* Decoded above and below already; only pictures end there. */
+    if (scrollY && !panel) {
+        /* Decoded above and below already; only pictures end there. (Not the Bag's panel: its jump to the "use item"
+         * page would show the rest of the map there.) */
         int both = CountOpaqueBoth(ds, ds + (H - 1) * stride, W, 1, clear);
         for (int side = 0; side < 2; side++) {
             if (!EdgeIsBackground(CountOpaque(ds + (side ? (H - 1) * stride : 0), W, 1, clear), both, W)) {
@@ -1339,7 +1410,7 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
         gNtrExtTicks[2] += STAGE_TICKS() - e2;
         return any;
     }
-    if (!scrollY) {
+    {
         /* Backgrounds without identical rows repeat the edge row. */
         int both = CountOpaqueBoth(ds, ds + (H - 1) * stride, W, 1, clear);
         x.mode[2] = EdgeIsBackground(CountOpaque(ds, W, 1, clear), both, W) ? EXT_STRETCH : EXT_NONE;
@@ -1361,7 +1432,13 @@ static BOOL ExtendLayer(int engine, const Eng *e, int bg, int type, BOOL isMain,
             v = -1;
         }
         x.t2 = v < 0 ? H : v + 1;
-        if (IsBottomEngine(engine)) {
+        if (panel) {
+            /* The Bag's panel: repeat the edge rows instead of widening at a run of identical rows inside it, which
+             * moves the panel's lower part away from the text on BG1. */
+            x.mode[2] = x.mode[3] = EXT_STRETCH;
+            x.t1 = 0;
+            x.t2 = H;
+        } else if (IsBottomEngine(engine)) {
             BOOL moves = (x.mode[2] == EXT_STRETCH && x.t1 > 0) || (x.mode[3] == EXT_STRETCH && x.t2 < H);
             if (!moves) {
                 ExtHold_Clear(&cache->holdV);
