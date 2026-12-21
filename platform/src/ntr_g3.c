@@ -99,6 +99,9 @@ static struct {
     int texSp;
     BOOL clipDirty;
     Mtx clip;
+    /* La matriz de textura deja S y T como estan (TexCoordFromTexCoord); se vuelve a mirar cuando cambia alguna
+     * matriz (donde clipDirty). */
+    BOOL texIdKnown, texId;
 
     s32 vx, vy, vz; /* last vertex (fx12) */
     u8 color[3]; /* vertex color, 5 bits per component */
@@ -267,7 +270,7 @@ static void ApplyMtx(const Mtx *m, BOOL multiply, BOOL scaleOnly, int shape)
             *cur = *m;
         }
     }
-    ge.clipDirty = TRUE;
+    ge.clipDirty = TRUE, ge.texIdKnown = FALSE;
 }
 
 static inline const Mtx *ClipMtx(void)
@@ -450,6 +453,26 @@ static void TexCoordFromTexCoord(void)
 {
     if ((ge.texImage >> 30) == GX_TEXGEN_TEXCOORD) {
         const Mtx *m = &ge.tex;
+        if (!ge.texIdKnown) {
+            /* (s * 4096 + t * 0 + 0 + 0) >> 12 == s, igual para t. */
+            ge.texId = m->m[0][0] == FX32_ONE && m->m[1][0] == 0 && m->m[2][0] == 0 && m->m[3][0] == 0 && m->m[0][1] == 0
+                && m->m[1][1] == FX32_ONE && m->m[2][1] == 0 && m->m[3][1] == 0;
+            ge.texIdKnown = TRUE;
+        }
+        if (ge.texId) {
+            ge.genS = ge.s;
+            ge.genT = ge.t;
+#ifdef PORT_FRAMELOG
+            if (sCheckOn) {
+                GECNT(GC_K_C2_N, 1);
+                if (ge.genS != (s32)(((s64)ge.s * m->m[0][0] + (s64)ge.t * m->m[1][0] + m->m[2][0] + m->m[3][0]) >> 12)
+                    || ge.genT != (s32)(((s64)ge.s * m->m[0][1] + (s64)ge.t * m->m[1][1] + m->m[2][1] + m->m[3][1]) >> 12)) {
+                    GECNT(GC_K_C2_BAD, 1);
+                }
+            }
+#endif
+            return;
+        }
         ge.genS = (s32)(((s64)ge.s * m->m[0][0] + (s64)ge.t * m->m[1][0] + m->m[2][0] + m->m[3][0]) >> 12);
         ge.genT = (s32)(((s64)ge.s * m->m[0][1] + (s64)ge.t * m->m[1][1] + m->m[2][1] + m->m[3][1]) >> 12);
     } else {
@@ -967,7 +990,7 @@ void NtrGe_Execute(u32 op, const u32 *p)
             ge.pos = ge.posStack[ge.posSp];
             ge.vec = ge.vecStack[ge.posSp];
         }
-        ge.clipDirty = TRUE;
+        ge.clipDirty = TRUE, ge.texIdKnown = FALSE;
         break;
     case G3OP_MTX_STORE:
         if (ge.mode == GX_MTXMODE_PROJECTION) {
@@ -994,7 +1017,7 @@ void NtrGe_Execute(u32 op, const u32 *p)
                 ge.vec = ge.vecStack[i];
             }
         }
-        ge.clipDirty = TRUE;
+        ge.clipDirty = TRUE, ge.texIdKnown = FALSE;
         break;
     case G3OP_MTX_IDENTITY:
         MtxIdentity(&m);
@@ -1030,7 +1053,7 @@ void NtrGe_Execute(u32 op, const u32 *p)
                     cur->m[i][j] = (s32)(((s64)(s32)p[i] * cur->m[i][j]) >> 12);
                 }
             }
-            ge.clipDirty = TRUE;
+            ge.clipDirty = TRUE, ge.texIdKnown = FALSE;
         }
         break;
     case G3OP_MTX_TRANS:
@@ -1046,7 +1069,7 @@ void NtrGe_Execute(u32 op, const u32 *p)
                 cur->m[3][j] = (s32)(sum >> 12);
             }
         }
-        ge.clipDirty = TRUE;
+        ge.clipDirty = TRUE, ge.texIdKnown = FALSE;
         break;
 
     case G3OP_COLOR:
@@ -2160,7 +2183,7 @@ void G3X_InitMtxStack(void)
     MtxIdentity(&ge.vec);
     MtxIdentity(&ge.tex);
     ge.posSp = ge.projSp = ge.texSp = 0;
-    ge.clipDirty = TRUE;
+    ge.clipDirty = TRUE, ge.texIdKnown = FALSE;
     GXSTAT &= ~(1u << 15);
 }
 
