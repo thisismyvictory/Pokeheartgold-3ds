@@ -155,6 +155,58 @@ static void MtxMul(const Mtx *a, const Mtx *b, Mtx *r)
     *r = t;
 }
 
+/* r = a * b, with a 4x3 (shape 1) or 3x3 (shape 2) loaded matrix: its last column is (0, 0, 0, 1), so rows 0-2 have
+ * no product with b's row 3, and a 3x3's row 3 is (0, 0, 0, 1), which gives b's row 3 exactly ((1 << 12) * x >> 12
+ * == x). The same sums as MtxMul without the zero terms. */
+static void MtxMulAffine(const Mtx *a, const Mtx *b, Mtx *r, int shape)
+{
+    GECNT(GC_MTXMUL, 1);
+#ifdef PORT_FRAMELOG
+    Mtx ref;
+    if (sCheckOn) {
+        u64 c0 = NtrHost_Ticks();
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) {
+                s64 sum = 0;
+                for (int k = 0; k < 4; k++) {
+                    sum += (s64)a->m[i][k] * b->m[k][j];
+                }
+                ref.m[i][j] = (s32)(sum >> 12);
+            }
+        }
+        u64 dt = NtrHost_Ticks() - c0;
+        sGeCheckTicks += dt;
+        GECNT(GC_T_CHECK, dt);
+    }
+#endif
+    Mtx t;
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 4; j++) {
+            t.m[i][j] = (s32)(((s64)a->m[i][0] * b->m[0][j] + (s64)a->m[i][1] * b->m[1][j] + (s64)a->m[i][2] * b->m[2][j]) >> 12);
+        }
+    }
+    if (shape == 1) {
+        for (int j = 0; j < 4; j++) {
+            t.m[3][j] = (s32)(((s64)a->m[3][0] * b->m[0][j] + (s64)a->m[3][1] * b->m[1][j] + (s64)a->m[3][2] * b->m[2][j]
+                                  + (s64)a->m[3][3] * b->m[3][j])
+                >> 12);
+        }
+    } else {
+        for (int j = 0; j < 4; j++) {
+            t.m[3][j] = b->m[3][j];
+        }
+    }
+#ifdef PORT_FRAMELOG
+    if (sCheckOn) {
+        GECNT(GC_K_E_N, 1);
+        if (memcmp(&ref, &t, sizeof(t)) != 0) {
+            GECNT(GC_K_E_BAD, 1);
+        }
+    }
+#endif
+    *r = t;
+}
+
 static Mtx *CurrentMtx(void)
 {
     switch (ge.mode) {
@@ -168,13 +220,23 @@ static Mtx *CurrentMtx(void)
 }
 
 /* Applies "load" or "multiply by m" to the matrices the current mode targets. */
-static void ApplyMtx(const Mtx *m, BOOL multiply, BOOL scaleOnly)
+/* shape: 0 any m, 1 a loaded 4x3, 2 a loaded 3x3 (MtxMulAffine). */
+static void MtxMulShape(const Mtx *a, const Mtx *b, Mtx *r, int shape)
+{
+    if (shape != 0) {
+        MtxMulAffine(a, b, r, shape);
+    } else {
+        MtxMul(a, b, r);
+    }
+}
+
+static void ApplyMtx(const Mtx *m, BOOL multiply, BOOL scaleOnly, int shape)
 {
     if (ge.mode == GX_MTXMODE_POSITION_VECTOR) {
         if (multiply) {
-            MtxMul(m, &ge.pos, &ge.pos);
+            MtxMulShape(m, &ge.pos, &ge.pos, shape);
             if (!scaleOnly) {
-                MtxMul(m, &ge.vec, &ge.vec);
+                MtxMulShape(m, &ge.vec, &ge.vec, shape);
             }
         } else {
             ge.pos = *m;
@@ -183,7 +245,7 @@ static void ApplyMtx(const Mtx *m, BOOL multiply, BOOL scaleOnly)
     } else {
         Mtx *cur = CurrentMtx();
         if (multiply) {
-            MtxMul(m, cur, cur);
+            MtxMulShape(m, cur, cur, shape);
         } else {
             *cur = *m;
         }
@@ -858,27 +920,27 @@ void NtrGe_Execute(u32 op, const u32 *p)
         break;
     case G3OP_MTX_IDENTITY:
         MtxIdentity(&m);
-        ApplyMtx(&m, FALSE, FALSE);
+        ApplyMtx(&m, FALSE, FALSE, 0);
         break;
     case G3OP_MTX_LOAD_4x4:
         LoadParams(&m, p, 4, 4);
-        ApplyMtx(&m, FALSE, FALSE);
+        ApplyMtx(&m, FALSE, FALSE, 0);
         break;
     case G3OP_MTX_LOAD_4x3:
         LoadParams(&m, p, 4, 3);
-        ApplyMtx(&m, FALSE, FALSE);
+        ApplyMtx(&m, FALSE, FALSE, 0);
         break;
     case G3OP_MTX_MULT_4x4:
         LoadParams(&m, p, 4, 4);
-        ApplyMtx(&m, TRUE, FALSE);
+        ApplyMtx(&m, TRUE, FALSE, 0);
         break;
     case G3OP_MTX_MULT_4x3:
         LoadParams(&m, p, 4, 3);
-        ApplyMtx(&m, TRUE, FALSE);
+        ApplyMtx(&m, TRUE, FALSE, 1);
         break;
     case G3OP_MTX_MULT_3x3:
         LoadParams(&m, p, 3, 3);
-        ApplyMtx(&m, TRUE, FALSE);
+        ApplyMtx(&m, TRUE, FALSE, 2);
         break;
     case G3OP_MTX_SCALE:
         /* scale * M: rows 0-2 of M scaled (what MtxMul gives, without the
