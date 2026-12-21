@@ -162,6 +162,12 @@ $(BUILD)/obj/%.o: %.c $(GEN_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# The geometry engine (the overworld's vertex, lighting and clipping loops): -O3 -funroll-loops, after CFLAGS' -O2 so
+# they win. private: not passed on to its prerequisites. It depends on the Makefile so that changing (or reverting)
+# these flags rebuilds it.
+$(BUILD)/obj/platform/src/ntr_g3.o: private CFLAGS += -O3 -funroll-loops
+$(BUILD)/obj/platform/src/ntr_g3.o: Makefile
+
 # Header dependencies written by -MMD.
 -include $(shell find $(BUILD)/obj -name '*.d' 2>/dev/null)
 
