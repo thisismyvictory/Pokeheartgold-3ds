@@ -2315,6 +2315,8 @@ typedef struct ComposeState {
      * that did not change is not decoded again. */
     u32 key[4];
     BOOL keyValid[4], reuse[4], lastAny[4];
+    BOOL objSkip; /* sprites identical to last frame: keep the OBJ image */
+    u32 lastObjCodes[NTR_COMPOSE_MAX_PARTS];
 } ComposeState;
 
 static ComposeState sCompose[2];
@@ -2415,11 +2417,45 @@ static u32 LayerKey(int engine, const Eng *e, int bg, int type, BOOL isMain, int
     return h;
 }
 
+/* The tiles of the visible sprites (each tile row of a sprite is contiguous in
+ * OBJ VRAM, as RenderObjLine reads it). */
+static u32 ObjTileHash(const Eng *e, const ObjList *list)
+{
+    BOOL map1D = (e->dispcnt & 0x10) != 0;
+    u32 shift = 5 + ((e->dispcnt >> 20) & 3);
+    u32 h = 0x811c9dc5u;
+    for (int k = 0; k < list->count; k++) {
+        const ObjInfo *n = &list->info[k];
+        u32 tb = n->is256 ? 64 : 32;
+        u32 tw = (u32)(n->w >> 3), th = (u32)(n->h >> 3);
+        u32 len = tw * tb;
+        for (u32 ty = 0; ty < th; ty++) {
+            u32 addr = map1D ? ((u32)n->tile << shift) + ty * len : ((u32)n->tile + ty * 32) * 32;
+            if (e->objVram == NULL || addr >= e->objVramSize) {
+                continue;
+            }
+            h = HashWords(h, e->objVram + addr, addr + len <= e->objVramSize ? len : e->objVramSize - addr);
+        }
+    }
+    return h;
+}
+
+/* What the OBJ image was made from last frame (objSkip). */
+static u32 sPrevOamHash[2], sPrevPlttHash[2], sPrevTileHash[2], sPrevDisp[2], sPrevDim[2];
+static BOOL sObjValid[2];
+#ifdef PORT_FRAMELOG
+u32 gPortObjFrames[2], gPortObjSkipped[2]; /* frames.txt "# gpu" */
+#endif
+
 BOOL Ntr_ComposeBegin(int engine, NtrComposition *c)
 {
     Eng *e = &sEngs[engine];
     ComposeState *cs = &sCompose[engine];
     Snapshot(&gNtrEngines[engine], e);
+    /* Valid again only if this frame's OBJ image is made below. */
+    BOOL objPrevValid = sObjValid[engine];
+    sObjValid[engine] = FALSE;
+    cs->objSkip = FALSE;
     TrackScroll(engine, e);
     BOOL isMain = engine == 0;
     int outW, outH;
@@ -2461,10 +2497,38 @@ BOOL Ntr_ComposeBegin(int engine, NtrComposition *c)
         return FALSE;
     }
     BuildLineFormat(e, &sc->fmt, TRUE);
+    /* Sprites made from the same OAM, palette, tiles and settings as last
+     * frame's: the OBJ image (and its texture) already holds them, so they are
+     * neither decoded nor sent again. Not with the OBJ window (its image is
+     * written whole every frame) or extended palettes (not hashed). */
+    if (cs->objOn) {
+        u32 ho = HashWords(0x811c9dc5u, e->oam, 1024);
+        u32 hp = HashWords(0x811c9dc5u, e->objPltt, 512);
+        u32 ht = ObjTileHash(e, &sc->objList);
+        u32 disp = e->dispcnt & 0xfff00010u, dim = (u32)outW << 16 | (u32)outH;
+        BOOL same = objPrevValid && sPrevOamHash[engine] == ho && sPrevPlttHash[engine] == hp && sPrevTileHash[engine] == ht
+            && sPrevDisp[engine] == disp && sPrevDim[engine] == dim;
+        cs->objSkip = same && !cs->objWin && !(e->dispcnt & (1u << 31));
+        sPrevOamHash[engine] = ho;
+        sPrevPlttHash[engine] = hp;
+        sPrevTileHash[engine] = ht;
+        sPrevDisp[engine] = disp;
+        sPrevDim[engine] = dim;
+        sObjValid[engine] = TRUE;
+#ifdef PORT_FRAMELOG
+        gPortObjFrames[engine]++;
+        gPortObjSkipped[engine] += cs->objSkip;
+#endif
+    }
     memset(cs->any, 0, sizeof(cs->any));
     memset(cs->objCodes, 0, sizeof(cs->objCodes));
     memset(cs->objRow0, 0, sizeof(cs->objRow0));
     memset(cs->objRow1, 0, sizeof(cs->objRow1));
+    if (cs->objSkip) {
+        for (int part = 0; part < NTR_COMPOSE_MAX_PARTS; part++) {
+            cs->objCodes[part] = cs->lastObjCodes[part];
+        }
+    }
 
     /* Layers whose image is the same as last frame's are kept. */
     c->changedBg = 0;
@@ -2542,7 +2606,7 @@ void Ntr_ComposeLines(int engine, const NtrLayerImages *img, int part, int numPa
     /* Sprites, on every output row. */
     u64 t1 = STAGE_TICKS();
     int written0 = NTR_MAX_SCREEN_H, written1 = 0;
-    if (cs->objOn) {
+    if (cs->objOn && !cs->objSkip) {
         objLine->ofs = ox;
         objLine->xMin = -ox;
         objLine->xMax = outW - ox;
@@ -2602,9 +2666,12 @@ void Ntr_ComposeLines(int engine, const NtrLayerImages *img, int part, int numPa
             memset(img->objWin + y * img->stride, 0, (size_t)outW * 2);
         }
     }
-    cs->objCodes[part] = objCodes;
-    cs->objRow0[part] = (s16)written0;
-    cs->objRow1[part] = (s16)written1;
+    if (!cs->objSkip) {
+        cs->objCodes[part] = objCodes;
+        cs->lastObjCodes[part] = objCodes;
+        cs->objRow0[part] = (s16)written0;
+        cs->objRow1[part] = (s16)written1;
+    }
     u64 t2 = STAGE_TICKS();
     gNtrRenderTicks[engine][0] += t1 - t0;
     gNtrRenderTicks[engine][1] += t2 - t1;
@@ -2769,6 +2836,9 @@ BOOL Ntr_ComposeEnd(int engine, const NtrLayerImages *img, NtrComposition *c)
     gNtrExtTicks[3] += STAGE_TICKS() - r0;
     if (c->overflow) {
         gNtrComposeFallback = "too many passes";
+        /* Composed on the CPU after all: this frame's OBJ image never reaches
+         * the texture, so next frame must make and send it again. */
+        sObjValid[engine] = FALSE;
     }
     return !c->overflow;
 }
