@@ -65,11 +65,28 @@ typedef struct Mtx {
  * position once a polygon worked it out. */
 enum { CLIP_LEFT = 1, CLIP_RIGHT = 2, CLIP_BOTTOM = 4, CLIP_TOP = 8, CLIP_NEAR = 16, CLIP_FAR = 32 };
 
+#ifndef NTR_CLIP_FLOAT
+/* v (float) se rellena al aceptar un poligono que lo usa (RingFloat): la mayoria de los vertices de una escena solo
+ * estan en poligonos descartados por d_clip, que no lo necesitan. Hasta entonces, lo que hace falta para hacerlo. */
+#define NTR_RING_LAZY 1
+#endif
+
 typedef struct RingVertex {
     NtrG3Vertex v;
     u32 clip;
     BOOL projected;
     float px, py;
+#ifdef NTR_RING_LAZY
+    BOOL hasFloat; /* v esta hecho */
+    s32 ic[4]; /* posicion de recorte (fx12) */
+    float wxs, wys; /* ge.wxs, ge.wys del vertice */
+    s32 genS, genT;
+    u8 color[3];
+#ifdef PORT_FRAMELOG
+    BOOL chkOn;
+    NtrG3Vertex chk; /* comprobacion (C1): v hecho al momento, como antes */
+#endif
+#endif
 } RingVertex;
 
 static struct {
@@ -475,6 +492,34 @@ static int ClipAgainst(NtrG3Vertex *in, int n, NtrG3Vertex *out, int axis, int s
     return m;
 }
 
+#ifdef NTR_RING_LAZY
+/* Las mismas conversiones que hacia SubmitVertex. */
+static void RingFloat(RingVertex *r)
+{
+    if (r->hasFloat) {
+        return;
+    }
+    r->hasFloat = TRUE;
+    r->v.c[0] = r->ic[0] * r->wxs;
+    r->v.c[1] = r->ic[1] * r->wys;
+    r->v.c[2] = r->ic[2] * (1.0f / 4096.0f);
+    r->v.w = r->ic[3] * (1.0f / 4096.0f);
+    for (int k = 0; k < 3; k++) {
+        r->v.color[k] = r->color[k];
+    }
+    r->v.s = (float)r->genS;
+    r->v.t = (float)r->genT;
+#ifdef PORT_FRAMELOG
+    if (r->chkOn) {
+        GECNT(GC_K_C1_N, 1);
+        if (memcmp(&r->chk, &r->v, sizeof(r->v)) != 0) {
+            GECNT(GC_K_C1_BAD, 1);
+        }
+    }
+#endif
+}
+#endif
+
 #ifdef NTR_GE_PROFILE
 /* Muestreo: 1 de cada 4 vertices (SubmitVertex marca sSample). */
 static int sSample;
@@ -515,6 +560,11 @@ static void EmitPolygon(RingVertex *const *pv, int n)
         ORIGIN_CNT(GC_D_CLIP_DRAW);
         return;
     }
+#ifdef NTR_RING_LAZY
+    for (int i = 0; i < n; i++) {
+        RingFloat(pv[i]);
+    }
+#endif
 
     /* Culling on the projected winding (y up): counter-clockwise is the front. */
     float area = 0;
@@ -672,9 +722,6 @@ static void SubmitVertex(s32 x, s32 y, s32 z)
     ge.ringNext = (ge.ringNext + 1) & 3;
 #ifdef NTR_CLIP_FLOAT
     float cx = c[0] / 4096.0f * ge.wideX, cy = c[1] / 4096.0f * ge.wideY, cz = c[2] / 4096.0f, cw = c[3] / 4096.0f;
-#else
-    float cx = c[0] * ge.wxs, cy = c[1] * ge.wys, cz = c[2] * (1.0f / 4096.0f), cw = c[3] * (1.0f / 4096.0f);
-#endif
     v->v.c[0] = cx;
     v->v.c[1] = cy;
     v->v.c[2] = cz;
@@ -684,6 +731,37 @@ static void SubmitVertex(s32 x, s32 y, s32 z)
     }
     v->v.s = (float)ge.genS;
     v->v.t = (float)ge.genT;
+#else
+    v->hasFloat = FALSE;
+    for (int k = 0; k < 4; k++) {
+        v->ic[k] = c[k];
+    }
+    v->wxs = ge.wxs;
+    v->wys = ge.wys;
+    v->genS = ge.genS;
+    v->genT = ge.genT;
+    for (int k = 0; k < 3; k++) {
+        v->color[k] = ge.color[k];
+    }
+#ifdef PORT_FRAMELOG
+    v->chkOn = sCheckOn;
+    if (sCheckOn) {
+        u64 c0 = NtrHost_Ticks();
+        v->chk.c[0] = c[0] * ge.wxs;
+        v->chk.c[1] = c[1] * ge.wys;
+        v->chk.c[2] = c[2] * (1.0f / 4096.0f);
+        v->chk.w = c[3] * (1.0f / 4096.0f);
+        for (int k = 0; k < 3; k++) {
+            v->chk.color[k] = ge.color[k];
+        }
+        v->chk.s = (float)ge.genS;
+        v->chk.t = (float)ge.genT;
+        u64 dt = NtrHost_Ticks() - c0;
+        sGeCheckTicks += dt;
+        GECNT(GC_T_CHECK, dt);
+    }
+#endif
+#endif
 #ifdef NTR_CLIP_FLOAT
     v->clip = (cx < -cw ? CLIP_LEFT : 0) | (cx > cw ? CLIP_RIGHT : 0) | (cy < -cw ? CLIP_BOTTOM : 0) | (cy > cw ? CLIP_TOP : 0)
         | (cz < -cw ? CLIP_NEAR : 0) | (cz > cw ? CLIP_FAR : 0);
