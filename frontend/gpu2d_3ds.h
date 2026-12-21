@@ -37,4 +37,34 @@ extern u64 gGpuFlushTicks;
 /* Whether the engine was composed on the CPU in the last frame. */
 bool Gpu2D_UsedSoftware(int engine);
 
+#ifdef PORT_FRAMELOG
+/* Diagnostico (frames.txt "# gpu"): lo que Gpu2D_Draw manda a la GPU, por pantalla (0 arriba, 1 abajo), sumado
+ * desde la ultima pulsacion de SELECT+R. Fragmentos = suma de las areas de los rectangulos de cada pasada
+ * (lo que rasteriza la GPU, pase o no el alpha test). Solo cuenta: no cambia lo que se dibuja. */
+enum { GPUSTAT_UP_BG, GPUSTAT_UP_OBJ, GPUSTAT_UP_OBJWIN, GPUSTAT_UP_PICTURE, GPUSTAT_UP_N };
+enum {
+    GPUSTAT_F_ALL,
+    GPUSTAT_F_STENCIL_ONLY, /* pasadas sin escritura de color */
+    GPUSTAT_F_DEAD_STENCIL, /* de esas, las que ninguna pasada posterior lee (test de stencil) */
+    GPUSTAT_F_BLEND, /* con mezcla (por el blender o con la imagen de debajo) */
+    GPUSTAT_F_TWO_TEX, /* con la imagen de debajo como segunda textura */
+    GPUSTAT_F_SRC_3D,
+    GPUSTAT_F_SRC_OBJ,
+    GPUSTAT_F_SRC_BG,
+    GPUSTAT_F_SRC_COLOR,
+    GPUSTAT_F_OBJWIN_DEPTH, /* las dos pasadas de profundidad de la ventana OBJ */
+    GPUSTAT_F_PICTURE, /* la pantalla compuesta en la CPU */
+    GPUSTAT_F_N
+};
+typedef struct PortGpuScreenStats {
+    u32 framesGpu, framesSoftware;
+    u64 passes, rects, verts;
+    u32 maxPasses, maxFrag;
+    u64 frag[GPUSTAT_F_N];
+    u32 uploads[GPUSTAT_UP_N];
+    u64 uploadBytes[GPUSTAT_UP_N];
+} PortGpuScreenStats;
+extern PortGpuScreenStats gPortGpuStats[2];
+#endif
+
 #endif

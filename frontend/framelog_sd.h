@@ -1,4 +1,4 @@
-/* framelog_sd.h (v12) - registro compacto en sdmc:/3ds/pokehg/frames.txt
+/* framelog_sd.h (v14) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -7,6 +7,8 @@
  *  - "# tramo": desde la pulsacion anterior: frames, histograma del tiempo de frame (ms:cuenta; 16-17 ms es
  *    60 fps, 33 = un vblank perdido), histograma de busy, media de las columnas de los frames pesados
  *    (busy > 25 ms) y los picos (busy > 50 ms) uno por linea, con su causa (fs, compose, raster, texturas).
+ *  - "# gpu" (v14, del tramo): burbuja (GPU parada entre BeginFrame y FrameEnd), tiempo de dibujo de la GPU,
+ *    sprites saltados (objSkip) y, por pantalla, pasadas, fragmentos por tipo y subidas de texturas (SdLogGpu).
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
@@ -15,6 +17,7 @@
 #include <string.h>
 #include "ntr_gecnt.h"
 #include "port_sd_paths.h"
+#include "gpu2d_3ds.h"
 
 #ifndef SDLOG_PATH
 #define SDLOG_PATH PORT_SD_FRAMES
@@ -37,6 +40,10 @@ static u64 sSpuLast, sSpuTotal;
 static u32 sFramesSeen, sOver25, sOver34, sOver50;
 static u64 sSumFrame, sSumBusy, sSumGeo, sSumRaster; /* unidades de 10 us */
 static int sPrevHold, sSdLogStarted;
+/* "# gpu" (del tramo): la burbuja de cada frame, de la vuelta de BeginFrame a C3D_FrameEnd (main_3ds.c). */
+static u64 sGpuBubbleTk, sGpuBubbleMaxTk, sGpuDrawLast;
+static u32 sGpuBubbleFrames;
+extern u32 gPortObjFrames[2], gPortObjSkipped[2]; /* ntr_render.c, objSkip */
 
 /* Del tramo (desde la pulsacion anterior). */
 static u32 sSegFrames, sHistFrame[SDLOG_HIST], sHistBusy[SDLOG_HIST];
@@ -61,6 +68,54 @@ static void SdLogHist(char *dst, size_t room, const u32 *h)
     }
 }
 
+/* "# gpu": por frame del tramo, la burbuja (la GPU parada mientras la CPU prepara el frame; incluye una lectura
+ * del 3D o un cambio de escala del destino 3D si los hubo), el tiempo de dibujo de la GPU (C3D_GetDrawingTime) y,
+ * por pantalla, lo que Gpu2D_Draw le manda: pasadas, fragmentos por tipo y subidas de texturas. */
+static void SdLogGpu(FILE *f)
+{
+    char line[1200];
+    int l;
+    double nb = sGpuBubbleFrames ? (double)sGpuBubbleFrames : 1.0;
+    l = snprintf(line, sizeof(line),
+        "# gpu: frames=%lu burbuja_ms=%.2f burbuja_max_ms=%.2f gpu_dibujo_ms=%.2f obj_saltado: motor0=%lu/%lu motor1=%lu/%lu (frames con sprites)\n",
+        (unsigned long)sGpuBubbleFrames, (double)sGpuBubbleTk * 1000.0 / SYSCLOCK_ARM11 / nb,
+        (double)sGpuBubbleMaxTk * 1000.0 / SYSCLOCK_ARM11, (double)(gPortDrawUs - sGpuDrawLast) / 1000.0 / nb,
+        (unsigned long)gPortObjSkipped[0], (unsigned long)gPortObjFrames[0], (unsigned long)gPortObjSkipped[1],
+        (unsigned long)gPortObjFrames[1]);
+    if (l > 0 && l < (int)sizeof(line)) {
+        fwrite(line, 1, (size_t)l, f);
+    }
+    static const char *const names[2] = { "arriba", "abajo" };
+    static const char *const upNames[GPUSTAT_UP_N] = { "bg", "obj", "objwin", "picture" };
+    for (int k = 0; k < 2; k++) {
+        const PortGpuScreenStats *st = &gPortGpuStats[k];
+        u32 frames = st->framesGpu + st->framesSoftware;
+        double n = frames ? (double)frames : 1.0;
+        #define FR(x) ((double)st->frag[x] / n)
+        l = snprintf(line, sizeof(line),
+            "# gpu %s: frames_gpu=%lu frames_cpu=%lu pasadas=%.1f pasadas_max=%lu rects=%.1f verts=%.0f frag=%.0f frag_max=%lu "
+            "solo_stencil=%.0f stencil_muerto=%.0f mezcla=%.0f dos_tex=%.0f src_3d=%.0f src_obj=%.0f src_bg=%.0f src_color=%.0f "
+            "objwin_prof=%.0f picture=%.0f (medias por frame; frag = px rasterizados)\n",
+            names[k], (unsigned long)st->framesGpu, (unsigned long)st->framesSoftware, (double)st->passes / n,
+            (unsigned long)st->maxPasses, (double)st->rects / n, (double)st->verts / n, FR(GPUSTAT_F_ALL), (unsigned long)st->maxFrag,
+            FR(GPUSTAT_F_STENCIL_ONLY), FR(GPUSTAT_F_DEAD_STENCIL), FR(GPUSTAT_F_BLEND), FR(GPUSTAT_F_TWO_TEX), FR(GPUSTAT_F_SRC_3D),
+            FR(GPUSTAT_F_SRC_OBJ), FR(GPUSTAT_F_SRC_BG), FR(GPUSTAT_F_SRC_COLOR), FR(GPUSTAT_F_OBJWIN_DEPTH), FR(GPUSTAT_F_PICTURE));
+        #undef FR
+        if (l > 0 && l < (int)sizeof(line)) {
+            fwrite(line, 1, (size_t)l, f);
+        }
+        int m = snprintf(line, sizeof(line), "# gpu subidas %s:", names[k]);
+        for (int u = 0; u < GPUSTAT_UP_N && m > 0 && m < (int)sizeof(line); u++) {
+            m += snprintf(line + m, sizeof(line) - (size_t)m, " %s=%.2f/frame %.1fKB/frame", upNames[u], (double)st->uploads[u] / n,
+                (double)st->uploadBytes[u] / 1024.0 / n);
+        }
+        if (m > 0 && m + 2 < (int)sizeof(line)) {
+            line[m++] = '\n';
+            fwrite(line, 1, (size_t)m, f);
+        }
+    }
+}
+
 static void SdLogFlush(int summary)
 {
     FILE *f = fopen(SDLOG_PATH, "ab");
@@ -68,7 +123,7 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v13 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+        const char *h = "# frames.txt v14 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
                         "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n";
         fwrite(h, 1, strlen(h), f);
         sSdLogStarted = 1;
@@ -110,6 +165,7 @@ static void SdLogFlush(int summary)
             l = snprintf(line, sizeof(line), "# pesados: n=0\n");
         }
         fwrite(line, 1, (size_t)l, f);
+        SdLogGpu(f);
         for (int k = 0; k < 24; k++) {
             if (gPortExtCnt[k] == 0) {
                 continue;
@@ -173,6 +229,12 @@ static void SdLogFlush(int summary)
     memset(sHeavy, 0, sizeof(sHeavy));
     memset(gPortExtCnt, 0, sizeof(gPortExtCnt));
     memset(gPortEdgeCnt, 0, sizeof(gPortEdgeCnt));
+    memset(gPortGpuStats, 0, sizeof(gPortGpuStats));
+    memset(gPortObjFrames, 0, sizeof(gPortObjFrames));
+    memset(gPortObjSkipped, 0, sizeof(gPortObjSkipped));
+    sGpuBubbleTk = sGpuBubbleMaxTk = 0;
+    sGpuBubbleFrames = 0;
+    sGpuDrawLast = gPortDrawUs;
 }
 
 static u32 SdLogBucket(u32 v10us)

@@ -184,6 +184,14 @@ bool Gpu2D_UsedSoftware(int engine)
     return sEngines[engine].software;
 }
 
+#ifdef PORT_FRAMELOG
+PortGpuScreenStats gPortGpuStats[2];
+static u32 sStatFrag; /* fragmentos de los rectangulos que AddRect anadio desde la ultima puesta a cero */
+#define GPUSTAT_UPLOAD(st, kind, bytes) ((st)->uploads[kind]++, (st)->uploadBytes[kind] += (u64)(bytes))
+#else
+#define GPUSTAT_UPLOAD(st, kind, bytes) ((void)0)
+#endif
+
 /* Queued in the GPU's command queue, so it runs before the draws that follow. */
 static void Transfer(void *src, int bytesPerPixel, int w, int h, C3D_Tex *tex, u32 fmt)
 {
@@ -314,6 +322,9 @@ static void AddRect(const NtrRect *r, const Mapping *a, const Mapping *b)
     v[4] = (Vertex){ x0, y1, u0, v1, bu0, bv1 };
     v[5] = (Vertex){ x1, y1, u1, v1, bu1, bv1 };
     sNumVerts += 6;
+#ifdef PORT_FRAMELOG
+    sStatFrag += (u32)((r->x1 - r->x0) * (r->y1 - r->y0));
+#endif
 }
 
 /* The texture and texel mapping of a pass source; false if there is none. */
@@ -400,10 +411,28 @@ void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
     EngineImages *s = &sEngines[engine];
     const NtrComposition *c = &s->comp;
     C3D_Tex *tex3d = Gpu3D_Texture();
+#ifdef PORT_FRAMELOG
+    PortGpuScreenStats *st = &gPortGpuStats[outW == 320 && outH == 240 ? 1 : 0];
+    u32 statPasses = 0, statFrag = 0, statVerts0 = (u32)sNumVerts;
+    int statLastTest = -1; /* la ultima pasada con test de stencil */
+    if (!s->software) {
+        for (int i = 0; i < c->numPasses; i++) {
+            if (c->passes[i].stencilTest != NTR_TEST_ALWAYS) {
+                statLastTest = i;
+            }
+        }
+    }
+    if (s->software) {
+        st->framesSoftware++;
+    } else {
+        st->framesGpu++;
+    }
+#endif
 
     /* The textures first: the transfers run ahead of these draws. */
     if (s->software) {
         Transfer(s->picture, 2, PICTURE_W, outH, &s->pictureTex, GX_TRANSFER_FMT_RGB5A1);
+        GPUSTAT_UPLOAD(st, GPUSTAT_UP_PICTURE, PICTURE_W * outH * 2);
     } else {
         bool used[NTR_SRC_3D + 1] = { false };
         for (int i = 0; i < c->numPasses; i++) {
@@ -414,6 +443,7 @@ void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
             s->bgDirty[i] |= (c->changedBg >> i) & 1;
             if (used[NTR_SRC_BG0 + i] && s->bgDirty[i]) {
                 Transfer(s->bg[i], 2, LAYER_TEX_W, outH, &s->bgTex[i], GX_TRANSFER_FMT_RGB5A1);
+                GPUSTAT_UPLOAD(st, GPUSTAT_UP_BG, LAYER_TEX_W * outH * 2);
                 s->bgDirty[i] = false;
             }
         }
@@ -428,9 +458,11 @@ void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
             Gpu_FlushDataCache(src, (u32)((r1 - r0) * LAYER_TEX_W * 4));
             GX_DisplayTransfer(src, GX_BUFFER_DIM(LAYER_TEX_W, r1 - r0), (u32 *)s->objTex.data + r0 * LAYER_TEX_W,
                 GX_BUFFER_DIM(LAYER_TEX_W, r1 - r0), TRANSFER_FLAGS(GX_TRANSFER_FMT_RGBA8));
+            GPUSTAT_UPLOAD(st, GPUSTAT_UP_OBJ, (r1 - r0) * LAYER_TEX_W * 4);
         }
         if (c->objWindow) {
             Transfer(s->objWin, 2, LAYER_TEX_W, outH, &s->objWinTex, GX_TRANSFER_FMT_RGB5A1);
+            GPUSTAT_UPLOAD(st, GPUSTAT_UP_OBJWIN, LAYER_TEX_W * outH * 2);
         }
     }
 
@@ -474,6 +506,13 @@ void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
         AddRect(&all, &shape, NULL);
         C3D_DrawArrays(GPU_TRIANGLES, start, sNumVerts - start);
         C3D_FVUnifSet(GPU_VERTEX_SHADER, sZLoc, Z_OUTSIDE, 0.0f, 0.0f, 0.0f);
+#ifdef PORT_FRAMELOG
+        st->frag[GPUSTAT_F_OBJWIN_DEPTH] += sStatFrag;
+        statFrag += sStatFrag;
+        statPasses += 2;
+        st->rects += 2;
+        sStatFrag = 0;
+#endif
     }
     if (s->software) {
         NtrRect all = { 0, 0, (s16)outW, (s16)outH };
@@ -483,8 +522,17 @@ void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
         C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
         C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
         Mapping whole = { &s->pictureTex, 0.0f, 0.0f, PICTURE_W, PICTURE_H };
+#ifdef PORT_FRAMELOG
+        sStatFrag = 0;
+#endif
         AddRect(&all, &whole, NULL);
         C3D_DrawArrays(GPU_TRIANGLES, first, sNumVerts - first);
+#ifdef PORT_FRAMELOG
+        st->frag[GPUSTAT_F_PICTURE] += sStatFrag;
+        statFrag += sStatFrag;
+        statPasses++;
+        st->rects++;
+#endif
     } else {
         for (int i = 0; i < c->numPasses; i++) {
             const NtrPass *p = &c->passes[i];
@@ -515,15 +563,57 @@ void Gpu2D_Draw(int engine, C3D_RenderTarget *target, int outW, int outH)
                 C3D_DepthTest(false, GPU_ALWAYS, p->colorWrite ? GPU_WRITE_COLOR : 0);
             }
             int start = sNumVerts;
+#ifdef PORT_FRAMELOG
+            sStatFrag = 0;
+#endif
             for (int k = 0; k < p->numRects; k++) {
                 AddRect(&c->rects[p->firstRect + k], &src, overImage ? &below : NULL);
             }
             if (sNumVerts > start) {
                 C3D_DrawArrays(GPU_TRIANGLES, start, sNumVerts - start);
+#ifdef PORT_FRAMELOG
+                u32 f = sStatFrag;
+                statPasses++;
+                statFrag += f;
+                st->rects += (u64)(sNumVerts - start) / 6;
+                if (!p->colorWrite) {
+                    st->frag[GPUSTAT_F_STENCIL_ONLY] += f;
+                    if (statLastTest <= i) {
+                        st->frag[GPUSTAT_F_DEAD_STENCIL] += f;
+                    }
+                }
+                if (overImage || p->blend != NTR_BLEND_NONE) {
+                    st->frag[GPUSTAT_F_BLEND] += f;
+                }
+                if (overImage) {
+                    st->frag[GPUSTAT_F_TWO_TEX] += f;
+                }
+                switch (p->source) {
+                case NTR_SRC_3D:
+                    st->frag[GPUSTAT_F_SRC_3D] += f;
+                    break;
+                case NTR_SRC_OBJ:
+                    st->frag[GPUSTAT_F_SRC_OBJ] += f;
+                    break;
+                case NTR_SRC_COLOR:
+                    st->frag[GPUSTAT_F_SRC_COLOR] += f;
+                    break;
+                default:
+                    st->frag[GPUSTAT_F_SRC_BG] += f;
+                    break;
+                }
+#endif
             }
         }
     }
     Gpu_FlushDataCache(&sVerts[first], (u32)(sNumVerts - first) * sizeof(Vertex));
+#ifdef PORT_FRAMELOG
+    st->passes += statPasses;
+    st->verts += (u32)sNumVerts - statVerts0;
+    st->frag[GPUSTAT_F_ALL] += statFrag;
+    st->maxPasses = statPasses > st->maxPasses ? statPasses : st->maxPasses;
+    st->maxFrag = statFrag > st->maxFrag ? statFrag : st->maxFrag;
+#endif
 
     /* Leave the state as other citro3d users expect it. */
     C3D_AlphaTest(false, GPU_ALWAYS, 0);

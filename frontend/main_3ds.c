@@ -768,6 +768,14 @@ void NtrHost_VBlank(void)
         C2D_Flush();
     }
     u64 drawEnd = svcGetSystemTick();
+#ifdef PORT_FRAMELOG
+    {
+        u64 bubble = drawEnd - waitEnd; /* la GPU, sin trabajo, espera a C3D_FrameEnd */
+        sGpuBubbleTk += bubble;
+        sGpuBubbleMaxTk = bubble > sGpuBubbleMaxTk ? bubble : sGpuBubbleMaxTk;
+        sGpuBubbleFrames++;
+    }
+#endif
     PORT_SPIN(PW_C3D_FRAMEEND, "c3d_frameend");
     C3D_FrameEnd(0);
     PORT_SPIN_END(PW_C3D_FRAMEEND);
