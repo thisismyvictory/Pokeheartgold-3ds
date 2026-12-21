@@ -11,9 +11,10 @@
 
 static const char *const sNames[PORT_SETTING_COUNT] = {
     "3d_edges",
+    "salto_vblank",
 };
 
-static int sValues[PORT_SETTING_COUNT];
+static int sValues[PORT_SETTING_COUNT] = { [PORT_SETTING_VBLANK_SKIP] = 1 }; /* los que no estan en el fichero */
 static char sPath[256];
 
 void Port_SetSettingsFile(const char *path)

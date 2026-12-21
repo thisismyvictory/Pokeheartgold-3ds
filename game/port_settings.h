@@ -10,6 +10,8 @@
 
 enum PortSetting {
     PORT_SETTING_3D_EDGES, /* 0: as on the DS, 1: smooth (3D drawn at twice the size) */
+    PORT_SETTING_VBLANK_SKIP, /* "salto_vblank": 1 (por defecto): un paso de logica largo se salta su primera
+                                 espera de VBlank, como en la DS (ntr_shim.h); 0: siempre las dos */
     PORT_SETTING_COUNT,
 };
 

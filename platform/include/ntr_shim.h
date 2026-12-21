@@ -412,6 +412,20 @@ u32 Ntr_FramesEnded(void);
  * code that relies on VBlank arriving during long frames). */
 void Ntr_RaiseVBlankIrq(void);
 
+/* El VBlank que en la DS llega a mitad de un paso de logica largo (settings.txt salto_vblank, por defecto 1).
+ * Ntr_LogicStepDone lo llama el bucle principal del juego (patches/main.c.patch) entre la logica y su
+ * comprobacion de frameCounter: si desde el ultimo frame ya paso mas de un VBlank, lanza la interrupcion de
+ * VBlank sin presentar nada y devuelve TRUE. Ntr_VBlankWaitSkipped: el juego se salto por eso su primera
+ * espera (gNtrVBlankSkips; main_3ds.c presenta el frame siguiente un VBlank mas tarde). Apagado con tiempo
+ * determinista (tests). */
+void Ntr_SetVBlankSkip(BOOL enable);
+BOOL Ntr_LogicStepDone(void);
+void Ntr_VBlankWaitSkipped(void);
+extern u32 gNtrVBlankSkips;
+#ifdef PORT_FRAMELOG
+extern u32 gNtrLogicSteps, gNtrVBlankRaised; /* pasos de logica (llamadas a Ntr_LogicStepDone), VBlank lanzados */
+#endif
+
 /* Applies armed HBlank DMA transfers (once per frame). */
 void Ntr_EndFrameDma(void);
 

@@ -127,6 +127,14 @@ u32 Ntr_FramesEnded(void)
     return sFramesEnded;
 }
 
+/* salto_vblank (ntr_shim.h): encendido, y cuando acabo el ultimo frame. */
+static BOOL sVBlankSkip;
+static u64 sLastFrameEnd;
+u32 gNtrVBlankSkips;
+#ifdef PORT_FRAMELOG
+u32 gNtrLogicSteps, gNtrVBlankRaised;
+#endif
+
 static void EndFrame(void)
 {
     sFramesEnded++;
@@ -134,6 +142,43 @@ static void EndFrame(void)
     NtrHost_VBlank();
     Ntr_EndFrameDma();
     RaiseIrq(OS_IE_V_BLANK);
+    if (sVBlankSkip) {
+        sLastFrameEnd = NtrHost_Ticks();
+    }
+}
+
+void Ntr_SetVBlankSkip(BOOL enable)
+{
+    sVBlankSkip = enable;
+    sLastFrameEnd = 0;
+}
+
+BOOL Ntr_LogicStepDone(void)
+{
+#ifdef PORT_FRAMELOG
+    gNtrLogicSteps++;
+#endif
+    if (!sVBlankSkip || sDeterministic || sLastFrameEnd == 0) {
+        return FALSE;
+    }
+    /* Un VBlank de la DS (59,8261 Hz). */
+    if (NtrHost_Ticks() - sLastFrameEnd <= NtrHost_TicksPerSecond() * 10000 / 598261) {
+        return FALSE;
+    }
+#ifdef PORT_FRAMELOG
+    gNtrVBlankRaised++;
+#endif
+    /* Lo que hace EndFrame, sin presentar: el frame que la DS mostraria ahora es el anterior. */
+    sLastFrameEnd = 0;
+    Ntr_SoundPoll();
+    Ntr_EndFrameDma();
+    RaiseIrq(OS_IE_V_BLANK);
+    return TRUE;
+}
+
+void Ntr_VBlankWaitSkipped(void)
+{
+    gNtrVBlankSkips++;
 }
 
 void OS_WaitIrq(BOOL clear, OSIrqMask irqFlags)

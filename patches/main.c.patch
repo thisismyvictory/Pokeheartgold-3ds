@@ -1,0 +1,14 @@
+--- a/main.c
++++ b/main.c
+@@ -108,6 +108,11 @@
+             OS_GetTick();
+             SysTaskQueue_RunTasks(gSystem.mainTaskQueue);
+             SysTaskQueue_RunTasks(gSystem.printTaskQueue);
++            // Port: si la logica ya duro mas de un VBlank, el VBlank que en la DS habria llegado entretanto (sin
++            // presentar nada, ntr_os.c); si cuenta frameCounter, el juego se salta la espera de abajo, como en la DS.
++            if (Ntr_LogicStepDone() && gSystem.frameCounter != 0) {
++                Ntr_VBlankWaitSkipped();
++            }
+             if (!gSystem.frameCounter) {
+                 OS_WaitIrq(TRUE, OS_IE_VBLANK);
+                 gSystem.vblankCounter++;

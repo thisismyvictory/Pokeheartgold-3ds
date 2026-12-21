@@ -641,6 +641,14 @@ u32 gPortAheadFrames;
 static void BeginFrame(void)
 {
     u64 now = svcGetSystemTick();
+    /* El juego se salto una espera de VBlank (Ntr_VBlankWaitSkipped): este frame va un VBlank mas tarde. */
+    static u32 sSkipsSeen;
+    if (gNtrVBlankSkips != sSkipsSeen) {
+        if (sFrameDue != 0) {
+            sFrameDue += (u64)(gNtrVBlankSkips - sSkipsSeen) * FRAME_TICKS;
+        }
+        sSkipsSeen = gNtrVBlankSkips;
+    }
     if (sFrameDue == 0 || now > sFrameDue + 2 * FRAME_TICKS) {
         sFrameDue = now; /* far behind (or the first frame): start over */
     }
@@ -1241,6 +1249,7 @@ int main(void)
     if (!sTestScript) { /* test runs keep the defaults, to match the harness */
         Port_SetSettingsFile(PORT_SD_SETTINGS);
     }
+    Ntr_SetVBlankSkip(Port_GetSetting(PORT_SETTING_VBLANK_SKIP) != 0);
     NtrFS_SetRoot("romfs:");
     if (sTestScript && InputScript_FsBench()) {
         RunFsBench();

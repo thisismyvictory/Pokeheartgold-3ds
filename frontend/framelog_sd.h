@@ -1,4 +1,4 @@
-/* framelog_sd.h (v16) - registro compacto en sdmc:/3ds/pokehg/frames.txt
+/* framelog_sd.h (v17) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -13,6 +13,7 @@
  *    tiempos, solo con -DNTR_GE_PROFILE (make PORT_FRAMELOG=1 EXTRA_CFLAGS=-DNTR_GE_PROFILE).
  *  - v16: "# geo_t_corr" (perfil: tiempos sin el coste del reloj, calibrado al escribir), "# geo_origen" (draw/dec),
  *    "# geo_check" (comprobaciones de los cambios de la geometria) y "# memoria" (heap y memoria lineal).
+ *  - v17: "# vblank" (salto_vblank: pasos de logica, VBlank lanzados sin presentar, esperas saltadas).
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
@@ -59,6 +60,8 @@ static u64 sHeavy[HV_N]; /* sumas: tiempos en unidades de 10 us, el resto en cue
 static u64 sGcSeg[GC_N], sGcHeavy[GC_N];
 /* "# memoria" (del tramo): el maximo del heap en uso y el minimo de memoria lineal libre (gPortPerf, cada 60 frames). */
 static u32 sMemUsedMaxKB, sMemLinearMinKB = 0xffffffffu;
+/* "# vblank" (del tramo): los contadores de salto_vblank al empezar el tramo. */
+static u32 sVbSteps0, sVbRaised0, sVbSkips0;
 static char sSpikeBuf[SDLOG_SPIKEBUF];
 static u32 sSpikeLen, sSpikeCount;
 #ifdef SDLOG_ROWS
@@ -237,6 +240,16 @@ static void SdLogGeoExtra(FILE *f, char *line, size_t size)
         (long)gPortPerf.heapKB - (long)sMemUsedMaxKB, (unsigned long)(sMemLinearMinKB == 0xffffffffu ? 0 : sMemLinearMinKB),
         (unsigned long)gPortPerf.fileCacheKB, (unsigned long)gPortPerf.heapFailures);
     fwrite(line, 1, (size_t)at, f);
+    {
+        u32 steps = gNtrLogicSteps - sVbSteps0, raised = gNtrVBlankRaised - sVbRaised0, skips = gNtrVBlankSkips - sVbSkips0;
+        at = SdFmt(line, size, 0,
+            "# vblank (tramo; salto_vblank=%d): pasos=%lu lanzados=%lu saltos=%lu presentados=%lu presentados_por_paso=%.2f "
+            "(lanzados = VBlank sin presentar tras una logica de mas de un VBlank; saltos = el juego se salto su primera "
+            "espera; sin saltos son 2 por paso)\n",
+            Port_GetSetting(PORT_SETTING_VBLANK_SKIP), (unsigned long)steps, (unsigned long)raised, (unsigned long)skips,
+            (unsigned long)sSegFrames, steps ? (double)sSegFrames / steps : 0.0);
+        fwrite(line, 1, (size_t)at, f);
+    }
 }
 
 static void SdLogHist(char *dst, size_t room, const u32 *h)
@@ -305,7 +318,7 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v16 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+        const char *h = "# frames.txt v17 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
                         "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n"
                         "# geo_cnt = contadores de geometria (ntr_gecnt.h); geo_t_ms solo con -DNTR_GE_PROFILE.\n";
         fwrite(h, 1, strlen(h), f);
@@ -416,6 +429,9 @@ static void SdLogFlush(int summary)
     memset(sGcHeavy, 0, sizeof(sGcHeavy));
     sMemUsedMaxKB = 0;
     sMemLinearMinKB = 0xffffffffu;
+    sVbSteps0 = gNtrLogicSteps;
+    sVbRaised0 = gNtrVBlankRaised;
+    sVbSkips0 = gNtrVBlankSkips;
     memset(gPortExtCnt, 0, sizeof(gPortExtCnt));
     memset(gPortEdgeCnt, 0, sizeof(gPortEdgeCnt));
     memset(gPortGpuStats, 0, sizeof(gPortGpuStats));
