@@ -1101,8 +1101,8 @@ static void NextPackedOp(void)
 #define DL_MIN_WORDS 128
 #define DL_CACHE 64
 #define DL_REPLAY 5
-#define DL_MAX_CHUNKS 64
-#define DL_CHUNK_WORDS 48 /* chunks are at least this long (but the last) */
+#define DL_MAX_CHUNKS 128
+#define DL_CHUNK_WORDS 24 /* chunks are at least this long (but the last) */
 
 typedef struct DlPart {
     s32 lo[3], hi[3]; /* bounding box of the vertices (fx12, object space) */
@@ -1424,7 +1424,7 @@ static struct {
     s32 vx, vy, vz, genS, genT;
     u8 color[3];
     s16 s, t;
-    int primType;
+    int primType, stripLen, primOdd;
     u32 polyAttr;
 } sChk;
 
@@ -1456,6 +1456,8 @@ static void CheckSkipBegin(const u32 *w, u32 count)
     memcpy(sChk.color, ge.color, sizeof(sChk.color));
     sChk.s = ge.s, sChk.t = ge.t;
     sChk.primType = ge.primType;
+    sChk.stripLen = ge.stripLen;
+    sChk.primOdd = ge.primCount & 1;
     sChk.polyAttr = ge.polyAttr;
     ge = geSave;
     fifo = fifoSave;
@@ -1482,7 +1484,7 @@ static void CheckSkipEnd(void)
     sChk.valid = FALSE;
     if (sChk.vx != ge.vx || sChk.vy != ge.vy || sChk.vz != ge.vz || sChk.genS != ge.genS || sChk.genT != ge.genT
         || memcmp(sChk.color, ge.color, sizeof(sChk.color)) != 0 || sChk.s != ge.s || sChk.t != ge.t || sChk.primType != ge.primType
-        || sChk.polyAttr != ge.polyAttr) {
+        || sChk.stripLen != ge.stripLen || sChk.primOdd != (ge.primCount & 1) || sChk.polyAttr != ge.polyAttr) {
         GECNT(GC_K_F_STATE, 1);
     }
 }
