@@ -183,10 +183,9 @@ static void StartWorker(void)
 }
 
 /* The worker starts on its half while the main thread draws the 3D frame,
- * then does its own half (FinishScreens). */
+ * then does its own half (FinishScreens). Gpu2D_Begin ran before BeginFrame. */
 static void StartScreens(void)
 {
-    Gpu2D_Begin();
     if (sWorker != NULL) {
         sWorkerJob = 0;
         LightEvent_Signal(&sWorkStart);
@@ -670,11 +669,18 @@ void NtrHost_VBlank(void)
         RenderFrameSound();
     }
 
+    BOOL draw2D = !(gNtrDebugSkip & NTR_SKIP_2D);
+    /* The composition's setup only reads the emulated VRAM and OAM (not the images the GPU copies), so it runs while the
+     * GPU still finishes the last frame: BeginFrame waits for it. Its time counts as game time. */
+    if (draw2D) {
+        u64 beginT0 = svcGetSystemTick();
+        Gpu2D_Begin();
+        gameEnd += svcGetSystemTick() - beginT0;
+    }
     BeginFrame();
     Gpu3D_SetSupersample(Port_GetSetting(PORT_SETTING_3D_EDGES) != 0);
     u64 waitEnd = svcGetSystemTick();
     Gpu2D_BeginFrame();
-    BOOL draw2D = !(gNtrDebugSkip & NTR_SKIP_2D);
     if (draw2D) {
         StartScreens();
     }
