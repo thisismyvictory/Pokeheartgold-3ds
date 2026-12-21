@@ -68,7 +68,7 @@ enum {
     GC_POLY_IN_DRAW, GC_POLY_IN_DEC,
     GC_D_CLIP_DRAW, GC_D_CLIP_DEC,
     GC_POLY_OUT_DRAW, GC_POLY_OUT_DEC,
-    /* Comprobaciones (PORT_FRAMELOG, 1 de cada 4 frames 3D): el camino nuevo contra el de antes. */
+    /* Comprobaciones (PORT_FRAMELOG, 1 de cada 16 frames 3D): el camino nuevo contra el de antes. */
     GC_K_FRAMES,    /* frames 3D comprobados */
     GC_K_F_N,       /* partes descartadas por caja (listas o trozos) decodificadas aparte para comprobar */
     GC_K_F_POLY,    /* ... que habrian dejado algun poligono (debe ser 0) */
@@ -77,7 +77,7 @@ enum {
     GC_K_C1_N, GC_K_C1_BAD, /* C1: vertices convertidos a float al aceptarse, comprobados / distintos */
     GC_K_C2_N, GC_K_C2_BAD, /* C2: coordenadas de textura por el atajo de identidad, comprobadas / distintas */
     GC_K_D_N, GC_K_D_BAD,   /* D: VTX_10 y VTX_DIFF por el atajo de DecodeBlock, comprobados / distintos */
-    GC_T_CHECK,     /* ticks en las comprobaciones (se restan de geo) */
+    GC_T_CHECK,     /* ticks en la comprobacion de F (se restan de geo) */
     GC_N
 };
 

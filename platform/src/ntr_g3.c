@@ -39,7 +39,8 @@ static int sInFeed; /* dentro de FeedFifo (lo que mide geo) */
 /* De donde viene el trabajo: 0 otro, 1 trozo dibujado de una lista descartable (draw), 2 el resto (dec). */
 static int sGeOrigin;
 #define ORIGIN_CNT(base) do { if (sGeOrigin) GECNT((base) + sGeOrigin - 1, 1); } while (0)
-/* Las comprobaciones (GC_K_*) se hacen en 1 de cada 4 frames 3D; su tiempo no cuenta en geo. */
+/* Las comprobaciones (GC_K_*) se hacen en 1 de cada 16 frames 3D. El tiempo de la de F (decodificar aparte lo
+ * descartado) no cuenta en geo; las demas son unas pocas operaciones y no se miden (leer el reloj costaria mas). */
 static BOOL sCheckOn;
 static u32 sGeSwaps;
 static u64 sGeCheckTicks;
@@ -184,7 +185,6 @@ static void MtxMulAffine(const Mtx *a, const Mtx *b, Mtx *r, int shape)
 #ifdef PORT_FRAMELOG
     Mtx ref;
     if (sCheckOn) {
-        u64 c0 = NtrHost_Ticks();
         for (int i = 0; i < 4; i++) {
             for (int j = 0; j < 4; j++) {
                 s64 sum = 0;
@@ -194,9 +194,6 @@ static void MtxMulAffine(const Mtx *a, const Mtx *b, Mtx *r, int shape)
                 ref.m[i][j] = (s32)(sum >> 12);
             }
         }
-        u64 dt = NtrHost_Ticks() - c0;
-        sGeCheckTicks += dt;
-        GECNT(GC_T_CHECK, dt);
     }
 #endif
     Mtx t;
@@ -769,7 +766,6 @@ static void SubmitVertex(s32 x, s32 y, s32 z)
 #ifdef PORT_FRAMELOG
     v->chkOn = sCheckOn;
     if (sCheckOn) {
-        u64 c0 = NtrHost_Ticks();
         v->chk.c[0] = c[0] * ge.wxs;
         v->chk.c[1] = c[1] * ge.wys;
         v->chk.c[2] = c[2] * (1.0f / 4096.0f);
@@ -779,9 +775,6 @@ static void SubmitVertex(s32 x, s32 y, s32 z)
         }
         v->chk.s = (float)ge.genS;
         v->chk.t = (float)ge.genT;
-        u64 dt = NtrHost_Ticks() - c0;
-        sGeCheckTicks += dt;
-        GECNT(GC_T_CHECK, dt);
     }
 #endif
 #endif
@@ -1164,7 +1157,7 @@ void NtrGe_Execute(u32 op, const u32 *p)
         break;
     case G3OP_SWAP_BUFFERS:
 #ifdef PORT_FRAMELOG
-        sCheckOn = (++sGeSwaps & 3) == 0;
+        sCheckOn = (++sGeSwaps & 15) == 0;
         if (sCheckOn) {
             GECNT(GC_K_FRAMES, 1);
         }

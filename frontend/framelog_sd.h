@@ -216,9 +216,9 @@ static void SdLogGeoExtra(FILE *f, char *line, size_t size)
         const u64 *g = sGcSeg;
         double nk = g[GC_K_FRAMES] ? (double)g[GC_K_FRAMES] : 1.0;
         at = SdFmt(line, size, 0,
-            "# geo_check (tramo, 1 de cada 4 frames 3D; los *_mal y f_con_poligonos/f_estado deben ser 0): frames=%llu "
+            "# geo_check (tramo, 1 de cada 16 frames 3D; los *_mal y f_con_poligonos/f_estado deben ser 0): frames=%llu "
             "f_partes=%llu f_con_poligonos=%llu f_estado=%llu e=%llu e_mal=%llu c1=%llu c1_mal=%llu c2=%llu c2_mal=%llu d=%llu d_mal=%llu "
-            "check_ms=%.2f (por frame comprobado; no cuenta en geo)\n",
+            "check_ms=%.2f (comprobacion de F, por frame comprobado; no cuenta en geo)\n",
             (unsigned long long)g[GC_K_FRAMES], (unsigned long long)g[GC_K_F_N], (unsigned long long)g[GC_K_F_POLY],
             (unsigned long long)g[GC_K_F_STATE], (unsigned long long)g[GC_K_E_N], (unsigned long long)g[GC_K_E_BAD],
             (unsigned long long)g[GC_K_C1_N], (unsigned long long)g[GC_K_C1_BAD], (unsigned long long)g[GC_K_C2_N],
