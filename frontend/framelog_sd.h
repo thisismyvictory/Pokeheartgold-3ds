@@ -217,12 +217,16 @@ static void SdLogGeoExtra(FILE *f, char *line, size_t size)
         double nk = g[GC_K_FRAMES] ? (double)g[GC_K_FRAMES] : 1.0;
         at = SdFmt(line, size, 0,
             "# geo_check (tramo, 1 de cada 16 frames 3D; los *_mal y f_con_poligonos/f_estado deben ser 0): frames=%llu "
-            "f_partes=%llu f_con_poligonos=%llu f_estado=%llu e=%llu e_mal=%llu c1=%llu c1_mal=%llu c2=%llu c2_mal=%llu d=%llu d_mal=%llu "
+            "f_partes=%llu f_con_poligonos=%llu f_estado=%llu (vtx=%llu gen=%llu st=%llu color=%llu prim=%llu strip=%llu "
+            "paridad_tira=%llu attr=%llu) e=%llu e_mal=%llu c1=%llu c1_mal=%llu d=%llu d_mal=%llu "
             "check_ms=%.2f (comprobacion de F, por frame comprobado; no cuenta en geo)\n",
             (unsigned long long)g[GC_K_FRAMES], (unsigned long long)g[GC_K_F_N], (unsigned long long)g[GC_K_F_POLY],
-            (unsigned long long)g[GC_K_F_STATE], (unsigned long long)g[GC_K_E_N], (unsigned long long)g[GC_K_E_BAD],
-            (unsigned long long)g[GC_K_C1_N], (unsigned long long)g[GC_K_C1_BAD], (unsigned long long)g[GC_K_C2_N],
-            (unsigned long long)g[GC_K_C2_BAD], (unsigned long long)g[GC_K_D_N], (unsigned long long)g[GC_K_D_BAD],
+            (unsigned long long)g[GC_K_F_STATE], (unsigned long long)g[GC_K_F_VTX], (unsigned long long)g[GC_K_F_GEN],
+            (unsigned long long)g[GC_K_F_ST], (unsigned long long)g[GC_K_F_COLOR], (unsigned long long)g[GC_K_F_PRIM],
+            (unsigned long long)g[GC_K_F_STRIP], (unsigned long long)g[GC_K_F_ODD], (unsigned long long)g[GC_K_F_ATTR],
+            (unsigned long long)g[GC_K_E_N], (unsigned long long)g[GC_K_E_BAD],
+            (unsigned long long)g[GC_K_C1_N], (unsigned long long)g[GC_K_C1_BAD], (unsigned long long)g[GC_K_D_N],
+            (unsigned long long)g[GC_K_D_BAD],
             (double)g[GC_T_CHECK] / 268111.856 / nk);
         fwrite(line, 1, (size_t)at, f);
     }

@@ -72,10 +72,12 @@ enum {
     GC_K_FRAMES,    /* frames 3D comprobados */
     GC_K_F_N,       /* partes descartadas por caja (listas o trozos) decodificadas aparte para comprobar */
     GC_K_F_POLY,    /* ... que habrian dejado algun poligono (debe ser 0) */
-    GC_K_F_STATE,   /* ... cuyo estado tras ReplayPart difiere del de decodificarlas (debe ser 0) */
+    GC_K_F_STATE,   /* ... cuyo estado tras ReplayPart difiere del de decodificarlas en algun campo de abajo (debe ser 0) */
+    /* ... por campo: ultimo vertice, genS/genT, s/t, color, tipo de primitiva, stripLen, paridad de primCount
+     * (solo en tiras: en listas no se usa) y polyAttr. */
+    GC_K_F_VTX, GC_K_F_GEN, GC_K_F_ST, GC_K_F_COLOR, GC_K_F_PRIM, GC_K_F_STRIP, GC_K_F_ODD, GC_K_F_ATTR,
     GC_K_E_N, GC_K_E_BAD,   /* E: multiplicaciones de matriz comprobadas / distintas */
     GC_K_C1_N, GC_K_C1_BAD, /* C1: vertices convertidos a float al aceptarse, comprobados / distintos */
-    GC_K_C2_N, GC_K_C2_BAD, /* C2: coordenadas de textura por el atajo de identidad, comprobadas / distintas */
     GC_K_D_N, GC_K_D_BAD,   /* D: VTX_10 y VTX_DIFF por el atajo de DecodeBlock, comprobados / distintos */
     GC_T_CHECK,     /* ticks en la comprobacion de F (se restan de geo) */
     GC_N

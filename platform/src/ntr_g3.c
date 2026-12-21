@@ -1615,9 +1615,25 @@ static void CheckSkipEnd(void)
         return;
     }
     sChk.valid = FALSE;
-    if (sChk.vx != ge.vx || sChk.vy != ge.vy || sChk.vz != ge.vz || sChk.genS != ge.genS || sChk.genT != ge.genT
-        || memcmp(sChk.color, ge.color, sizeof(sChk.color)) != 0 || sChk.s != ge.s || sChk.t != ge.t || sChk.primType != ge.primType
-        || sChk.stripLen != ge.stripLen || sChk.primOdd != (ge.primCount & 1) || sChk.polyAttr != ge.polyAttr) {
+    BOOL strip = sChk.primType == GX_BEGIN_TRIANGLE_STRIP || sChk.primType == GX_BEGIN_QUAD_STRIP;
+    BOOL bad[8] = {
+        sChk.vx != ge.vx || sChk.vy != ge.vy || sChk.vz != ge.vz,
+        sChk.genS != ge.genS || sChk.genT != ge.genT,
+        sChk.s != ge.s || sChk.t != ge.t,
+        memcmp(sChk.color, ge.color, sizeof(sChk.color)) != 0,
+        sChk.primType != ge.primType,
+        sChk.stripLen != ge.stripLen,
+        strip && sChk.primOdd != (ge.primCount & 1), /* la paridad solo cuenta en tiras (SubmitVertex) */
+        sChk.polyAttr != ge.polyAttr,
+    };
+    BOOL any = FALSE;
+    for (int k = 0; k < 8; k++) {
+        if (bad[k]) {
+            GECNT(GC_K_F_VTX + k, 1);
+            any = TRUE;
+        }
+    }
+    if (any) {
         GECNT(GC_K_F_STATE, 1);
     }
 }
