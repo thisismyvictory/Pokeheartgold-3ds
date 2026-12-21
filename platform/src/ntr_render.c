@@ -2323,17 +2323,21 @@ static ComposeState sCompose[2];
 
 static u32 HashWords(u32 h, const void *p, u32 bytes)
 {
+    /* Four independent lanes: the multiply latency no longer serializes the
+     * loop. The values are only compared with the last frame's. */
     const u32 *w = p;
-    for (u32 i = 0; i + 4 <= bytes / 4; i += 4) {
-        h = (h ^ w[i]) * 0x01000193u;
-        h = (h ^ w[i + 1]) * 0x01000193u;
-        h = (h ^ w[i + 2]) * 0x01000193u;
-        h = (h ^ w[i + 3]) * 0x01000193u;
+    u32 n = bytes / 4, i = 0;
+    u32 a = h, b = h ^ 0x9e3779b9u, c = h + 0x7f4a7c15u, d = h ^ 0x85ebca6bu;
+    for (; i + 4 <= n; i += 4) {
+        a = (a ^ w[i]) * 0x01000193u;
+        b = (b ^ w[i + 1]) * 0x01000193u;
+        c = (c ^ w[i + 2]) * 0x01000193u;
+        d = (d ^ w[i + 3]) * 0x01000193u;
     }
-    for (u32 i = bytes / 16 * 4; i < bytes / 4; i++) {
-        h = (h ^ w[i]) * 0x01000193u;
+    for (; i < n; i++) {
+        a = (a ^ w[i]) * 0x01000193u;
     }
-    return h;
+    return ((((a * 0x01000193u) ^ b) * 0x01000193u ^ c) * 0x01000193u) ^ d;
 }
 
 static u32 HashVram(u32 h, const Eng *e, u32 addr, u32 bytes)
