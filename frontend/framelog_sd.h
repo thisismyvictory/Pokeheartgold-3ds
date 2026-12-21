@@ -1,4 +1,4 @@
-/* framelog_sd.h (v14) - registro compacto en sdmc:/3ds/pokehg/frames.txt
+/* framelog_sd.h (v15) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -9,10 +9,13 @@
  *    (busy > 25 ms) y los picos (busy > 50 ms) uno por linea, con su causa (fs, compose, raster, texturas).
  *  - "# gpu" (v14, del tramo): burbuja (GPU parada entre BeginFrame y FrameEnd), tiempo de dibujo de la GPU,
  *    sprites saltados (objSkip) y, por pantalla, pasadas, fragmentos por tipo y subidas de texturas (SdLogGpu).
+ *  - "# geo_cnt" (v15): contadores de geometria (ntr_gecnt.h) por frame y en los pesados; "# geo_t_ms" sus
+ *    tiempos, solo con -DNTR_GE_PROFILE (make PORT_FRAMELOG=1 EXTRA_CFLAGS=-DNTR_GE_PROFILE).
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "ntr_gecnt.h"
@@ -50,12 +53,83 @@ static u32 sSegFrames, sHistFrame[SDLOG_HIST], sHistBusy[SDLOG_HIST];
 static u32 sHeavyN;
 enum { HV_BUSY, HV_GAME, HV_RENDER, HV_FLUSH, HV_GEO, HV_RASTER, HV_FS, HV_COMPOSE, HV_DRAW2D, HV_PRESENT, HV_VERTS, HV_POLYIN, HV_POLYOUT, HV_LIGHTS, HV_N };
 static u64 sHeavy[HV_N]; /* sumas: tiempos en unidades de 10 us, el resto en cuentas */
+/* Contadores de geometria (ntr_gecnt.h) sumados en el tramo: todos los frames y los pesados. */
+static u64 sGcSeg[GC_N], sGcHeavy[GC_N];
 static char sSpikeBuf[SDLOG_SPIKEBUF];
 static u32 sSpikeLen, sSpikeCount;
 #ifdef SDLOG_ROWS
 static char sRowBuf[65536];
 static u32 sRowLen;
 #endif
+
+static int SdFmt(char *buf, size_t size, int at, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+static int SdFmt(char *buf, size_t size, int at, const char *fmt, ...)
+{
+    if (at < 0 || (size_t)at + 2 > size) {
+        return 0;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(buf + at, size - (size_t)at, fmt, ap);
+    va_end(ap);
+    if (r < 0) {
+        buf[at] = 0;
+        return 0;
+    }
+    if ((size_t)at + (size_t)r > size - 2) {
+        r = (int)(size - 2 - (size_t)at);
+        buf[at + r] = 0;
+    }
+    return r;
+}
+
+/* "# geo_cnt" y, con -DNTR_GE_PROFILE, "# geo_t_ms": medias por frame del tramo y de los frames pesados
+ * (de Platino, perf-generico c0409ca). */
+static void SdLogGeoLines(FILE *f, char *line, size_t size)
+{
+    static const struct { const char *name; int k; } cnt[] = {
+        { "feeds", GC_FEEDS }, { "feedwords", GC_FEEDWORDS }, { "listas", GC_LISTS }, { "hashwords", GC_HASHWORDS },
+        { "scans", GC_SCANS }, { "scanwords", GC_SCANWORDS }, { "culled", GC_CULLED }, { "nocull", GC_NOCULL },
+        { "chunk_skip", GC_CHUNK_SKIP }, { "chunk_drawn", GC_CHUNK_DRAWN }, { "mtxmul", GC_MTXMUL }, { "cmds", GC_CMDS },
+        { "d_clip", GC_D_CLIP }, { "d_deg", GC_D_DEG }, { "d_cull", GC_D_CULL }, { "d_far", GC_D_FAR }, { "d_nclip", GC_D_NCLIP },
+    };
+    double nf = sSegFrames ? (double)sSegFrames : 1.0, nh = sHeavyN ? (double)sHeavyN : 1.0;
+    for (int heavy = 0; heavy < 2; heavy++) {
+        const u64 *src = heavy ? sGcHeavy : sGcSeg;
+        double n = heavy ? nh : nf;
+        int at = SdFmt(line, size, 0, "# geo_cnt (%s, n=%lu):", heavy ? "en frames pesados" : "por frame",
+            (unsigned long)(heavy ? sHeavyN : sSegFrames));
+        for (size_t i = 0; i < sizeof(cnt) / sizeof(cnt[0]); i++) {
+            at += SdFmt(line, size, at, " %s=%.0f", cnt[i].name, (double)src[cnt[i].k] / n);
+        }
+        line[at++] = '\n';
+        fwrite(line, 1, (size_t)at, f);
+    }
+#ifdef NTR_GE_PROFILE
+    static const struct { const char *name; int k; } tm[] = {
+        { "hash", GC_T_HASH }, { "cull", GC_T_CULL }, { "replay", GC_T_REPLAY }, { "draw", GC_T_DRAW }, { "dec", GC_T_DEC },
+        { "vert", GC_T_VERT }, { "poly", GC_T_POLY }, { "light", GC_T_LIGHT }, { "exec", GC_T_EXEC }, { "tcoord", GC_T_TCOORD },
+        { "rsort", GC_T_RSORT }, { "radd", GC_T_RADD }, { "revict", GC_T_REVICT },
+    };
+    static const struct { const char *name; int k; } ops[] = {
+        { "n_texc", GC_N_TEXC }, { "n_color", GC_N_COLOR }, { "n_mtxops", GC_N_MTXOPS }, { "n_state", GC_N_STATE }, { "n_begin", GC_N_BEGIN },
+    };
+    for (int heavy = 0; heavy < 2; heavy++) {
+        const u64 *src = heavy ? sGcHeavy : sGcSeg;
+        double n = heavy ? nh : nf;
+        int at = SdFmt(line, size, 0, "# geo_t_ms (%s; vert/poly/light/exec/tcoord estimados 1 de 4; poly dentro de vert):",
+            heavy ? "en frames pesados" : "por frame");
+        for (size_t i = 0; i < sizeof(tm) / sizeof(tm[0]); i++) {
+            at += SdFmt(line, size, at, " %s=%.3f", tm[i].name, (double)src[tm[i].k] / 268112.0 / n);
+        }
+        for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+            at += SdFmt(line, size, at, " %s=%.0f", ops[i].name, (double)src[ops[i].k] / n);
+        }
+        line[at++] = '\n';
+        fwrite(line, 1, (size_t)at, f);
+    }
+#endif
+}
 
 static void SdLogHist(char *dst, size_t room, const u32 *h)
 {
@@ -123,8 +197,9 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v14 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
-                        "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n";
+        const char *h = "# frames.txt v15 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+                        "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n"
+                        "# geo_cnt = contadores de geometria (ntr_gecnt.h); geo_t_ms solo con -DNTR_GE_PROFILE.\n";
         fwrite(h, 1, strlen(h), f);
         sSdLogStarted = 1;
     }
@@ -165,6 +240,7 @@ static void SdLogFlush(int summary)
             l = snprintf(line, sizeof(line), "# pesados: n=0\n");
         }
         fwrite(line, 1, (size_t)l, f);
+        SdLogGeoLines(f, line, sizeof(line));
         SdLogGpu(f);
         for (int k = 0; k < 24; k++) {
             if (gPortExtCnt[k] == 0) {
@@ -227,6 +303,8 @@ static void SdLogFlush(int summary)
     memset(sHistFrame, 0, sizeof(sHistFrame));
     memset(sHistBusy, 0, sizeof(sHistBusy));
     memset(sHeavy, 0, sizeof(sHeavy));
+    memset(sGcSeg, 0, sizeof(sGcSeg));
+    memset(sGcHeavy, 0, sizeof(sGcHeavy));
     memset(gPortExtCnt, 0, sizeof(gPortExtCnt));
     memset(gPortEdgeCnt, 0, sizeof(gPortEdgeCnt));
     memset(gPortGpuStats, 0, sizeof(gPortGpuStats));
@@ -250,6 +328,7 @@ static void SdLogAdd(u32 i)
     for (int k = 0; k < GC_N; k++) {
         gc[k] = (unsigned long)(gNtrGeCnt[k] - sGcLast[k]);
         sGcLast[k] = gNtrGeCnt[k];
+        sGcSeg[k] += gc[k];
     }
     u64 spuNow = gNtrSpuTicks;
     u32 spu = (u32)((spuNow - sSpuLast) * 100000ull / SYSCLOCK_ARM11); /* en unidades de 10 us */
@@ -289,6 +368,9 @@ static void SdLogAdd(u32 i)
         sHeavy[HV_POLYIN] += gc[GC_POLY_IN];
         sHeavy[HV_POLYOUT] += gc[GC_POLY_OUT];
         sHeavy[HV_LIGHTS] += gc[GC_LIGHTS];
+        for (int k = 0; k < GC_N; k++) {
+            sGcHeavy[k] += gc[k];
+        }
     }
     if (busy > SDLOG_SPIKE) {
         sSpikeCount++;
