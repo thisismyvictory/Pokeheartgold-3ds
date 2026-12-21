@@ -1257,8 +1257,8 @@ static void NextPackedOp(void)
 #define DL_MIN_WORDS 128
 #define DL_CACHE 64
 #define DL_REPLAY 5
-#define DL_MAX_CHUNKS 128
-#define DL_CHUNK_WORDS 24 /* chunks are at least this long (but the last) */
+#define DL_MAX_CHUNKS 64
+#define DL_CHUNK_WORDS 48 /* chunks are at least this long (but the last) */
 
 typedef struct DlPart {
     s32 lo[3], hi[3]; /* bounding box of the vertices (fx12, object space) */
