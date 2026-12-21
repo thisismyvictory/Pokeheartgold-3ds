@@ -21,16 +21,34 @@
 /* Perfil de tiempos de la geometria: se activa con  make EXTRA_CFLAGS=-DNTR_GE_PROFILE
  * Cada medicion cuesta ~1,7 us (una llamada al reloj del sistema en la 3DS), por eso
  * no esta activo por defecto. Los resultados van a las columnas t_* del log. */
+#if defined(NTR_GE_PROFILE) || defined(PORT_FRAMELOG)
+static int sInFeed; /* dentro de FeedFifo (lo que mide geo) */
+#endif
 #ifdef NTR_GE_PROFILE
+/* Cada medicion cuenta tambien como muestra (GC_S_*, o GC_S_OUTSIDE fuera de FeedFifo), para restar despues el
+ * coste del reloj (frames.txt "# geo_t_corr"). GC_S_x = GC_S_HASH + (GC_T_x - GC_T_HASH). */
+#define PT_SAMPLE(k) GECNT(sInFeed ? GC_S_HASH + ((k) - GC_T_HASH) : GC_S_OUTSIDE, 1)
 #define PT_BEGIN(v) u64 v = NtrHost_Ticks()
-#define PT_END(k, v) GECNT(k, NtrHost_Ticks() - (v))
+#define PT_END(k, v) (GECNT(k, NtrHost_Ticks() - (v)), PT_SAMPLE(k))
 #else
 #define PT_BEGIN(v) ((void)0)
 #define PT_END(k, v) ((void)0)
 #endif
 
+#ifdef PORT_FRAMELOG
+/* De donde viene el trabajo: 0 otro, 1 trozo dibujado de una lista descartable (draw), 2 el resto (dec). */
+static int sGeOrigin;
+#define ORIGIN_CNT(base) do { if (sGeOrigin) GECNT((base) + sGeOrigin - 1, 1); } while (0)
+/* Las comprobaciones (GC_K_*) se hacen en 1 de cada 4 frames 3D; su tiempo no cuenta en geo. */
+static BOOL sCheckOn;
+static u32 sGeSwaps;
+static u64 sGeCheckTicks;
+#else
+#define ORIGIN_CNT(base) ((void)0)
+#endif
+
 u64 gNtrRasterTicks;
-uint32_t gNtrGeCnt[GC_N];
+uint32_t gNtrGeCnt[GC_ARRAY_N];
 
 /* 3D control/status registers live in the emulated I/O image. */
 #define DISP3DCNT NTR_IO16(0x060)
@@ -286,6 +304,7 @@ static void Light(s32 nx, s32 ny, s32 nz)
     u64 t = NtrHost_Ticks();
     LightImpl(nx, ny, nz);
     GECNT(GC_T_LIGHT, (NtrHost_Ticks() - t) * 4);
+    PT_SAMPLE(GC_T_LIGHT);
 }
 
 static void LightImpl(s32 nx, s32 ny, s32 nz)
@@ -409,6 +428,7 @@ static void EmitPolygon(RingVertex *const *pv, int n)
     u64 t = NtrHost_Ticks();
     EmitPolygonImpl(pv, n);
     GECNT(GC_T_POLY, (NtrHost_Ticks() - t) * 4);
+    PT_SAMPLE(GC_T_POLY);
 }
 
 static void EmitPolygonImpl(RingVertex *const *pv, int n)
@@ -418,6 +438,7 @@ static void EmitPolygon(RingVertex *const *pv, int n)
 {
 #endif
     GECNT(GC_POLY_IN, 1);
+    ORIGIN_CNT(GC_POLY_IN_DRAW);
     /* Polygons entirely beyond one side of the view are dropped (beyond the
      * near or far plane they would be clipped away). Checked first, as most
      * of a scene's polygons are: the game draws whole map blocks around the
@@ -429,6 +450,7 @@ static void EmitPolygon(RingVertex *const *pv, int n)
     }
     if (all != 0) {
         GECNT(GC_D_CLIP, 1);
+        ORIGIN_CNT(GC_D_CLIP_DRAW);
         return;
     }
 
@@ -543,6 +565,7 @@ static void EmitPolygon(RingVertex *const *pv, int n)
     }
     list->vertexCount += n;
     GECNT(GC_POLY_OUT, 1);
+    ORIGIN_CNT(GC_POLY_OUT_DRAW);
     LISTRAM_COUNT = (u16)list->count;
     VTXRAM_COUNT = (u16)list->vertexCount;
 }
@@ -559,6 +582,7 @@ static void SubmitVertex(s32 x, s32 y, s32 z)
     u64 t = NtrHost_Ticks();
     SubmitVertexImpl(x, y, z);
     GECNT(GC_T_VERT, (NtrHost_Ticks() - t) * 4);
+    PT_SAMPLE(GC_T_VERT);
 }
 
 static void SubmitVertexImpl(s32 x, s32 y, s32 z)
@@ -568,6 +592,7 @@ static void SubmitVertex(s32 x, s32 y, s32 z)
 {
 #endif
     GECNT(GC_VERTS, 1);
+    ORIGIN_CNT(GC_VERTS_DRAW);
     ge.vx = x;
     ge.vy = y;
     ge.vz = z;
@@ -975,6 +1000,12 @@ void NtrGe_Execute(u32 op, const u32 *p)
     case G3OP_END:
         break;
     case G3OP_SWAP_BUFFERS:
+#ifdef PORT_FRAMELOG
+        sCheckOn = (++sGeSwaps & 3) == 0;
+        if (sCheckOn) {
+            GECNT(GC_K_FRAMES, 1);
+        }
+#endif
         {
             u64 t0 = NtrHost_Ticks();
             NtrRaster_Render(&gNtrG3Polys, p[0]);
@@ -1383,6 +1414,85 @@ static void ReplayPart(const DlPart *d)
 
 static void DecodeBlock(const u32 *w, u32 count);
 
+#ifdef PORT_FRAMELOG
+/* Comprobacion del descarte por caja (GC_K_F_*): la parte que se va a saltar se decodifica aparte, con todo el
+ * estado guardado y restaurado despues (la maquina de geometria, la FIFO, la luz, los contadores y la lista de
+ * poligonos), y se mira si habria dejado algun poligono y con que estado (ultimo vertice, color, coordenadas de
+ * textura, primitiva) habria quedado, para compararlo con el de ReplayPart. */
+static struct {
+    BOOL valid;
+    s32 vx, vy, vz, genS, genT;
+    u8 color[3];
+    s16 s, t;
+    int primType;
+    u32 polyAttr;
+} sChk;
+
+static void CheckSkipBegin(const u32 *w, u32 count)
+{
+    if (!sCheckOn) {
+        return;
+    }
+    u64 t0 = NtrHost_Ticks();
+    static __typeof__(ge) geSave;
+    static __typeof__(fifo) fifoSave;
+    static __typeof__(sLit) litSave;
+    static uint32_t cntSave[GC_N];
+    NtrG3PolyList *list = &gNtrG3Polys;
+    int count0 = list->count, verts0 = list->vertexCount;
+    u16 disp0 = DISP3DCNT, listram0 = LISTRAM_COUNT, vtxram0 = VTXRAM_COUNT;
+    int origin0 = sGeOrigin, inFeed0 = sInFeed;
+    geSave = ge;
+    fifoSave = fifo;
+    litSave = sLit;
+    memcpy(cntSave, gNtrGeCnt, sizeof(cntSave));
+    sCheckOn = FALSE; /* (sin comprobaciones de los candidatos dentro de esta) */
+    DecodeBlock(w, count);
+    sCheckOn = TRUE;
+    BOOL emitted = list->count != count0 || list->vertexCount != verts0 || ((DISP3DCNT ^ disp0) & (1 << 13)) != 0;
+    sChk.valid = TRUE;
+    sChk.vx = ge.vx, sChk.vy = ge.vy, sChk.vz = ge.vz;
+    sChk.genS = ge.genS, sChk.genT = ge.genT;
+    memcpy(sChk.color, ge.color, sizeof(sChk.color));
+    sChk.s = ge.s, sChk.t = ge.t;
+    sChk.primType = ge.primType;
+    sChk.polyAttr = ge.polyAttr;
+    ge = geSave;
+    fifo = fifoSave;
+    sLit = litSave;
+    memcpy(gNtrGeCnt, cntSave, sizeof(cntSave));
+    list->count = count0, list->vertexCount = verts0;
+    DISP3DCNT = disp0, LISTRAM_COUNT = listram0, VTXRAM_COUNT = vtxram0;
+    sGeOrigin = origin0, sInFeed = inFeed0;
+    GECNT(GC_K_F_N, 1);
+    if (emitted) {
+        GECNT(GC_K_F_POLY, 1);
+    }
+    u64 dt = NtrHost_Ticks() - t0;
+    sGeCheckTicks += dt;
+    GECNT(GC_T_CHECK, dt);
+}
+
+/* Tras ReplayPart: el estado debe ser el de haber decodificado la parte. */
+static void CheckSkipEnd(void)
+{
+    if (!sChk.valid) {
+        return;
+    }
+    sChk.valid = FALSE;
+    if (sChk.vx != ge.vx || sChk.vy != ge.vy || sChk.vz != ge.vz || sChk.genS != ge.genS || sChk.genT != ge.genT
+        || memcmp(sChk.color, ge.color, sizeof(sChk.color)) != 0 || sChk.s != ge.s || sChk.t != ge.t || sChk.primType != ge.primType
+        || sChk.polyAttr != ge.polyAttr) {
+        GECNT(GC_K_F_STATE, 1);
+    }
+}
+#define CHECK_SKIP_BEGIN(w, n) CheckSkipBegin(w, n)
+#define CHECK_SKIP_END() CheckSkipEnd()
+#else
+#define CHECK_SKIP_BEGIN(w, n) ((void)0)
+#define CHECK_SKIP_END() ((void)0)
+#endif
+
 /* Runs a display list, skipping what is outside the view; FALSE (nothing
  * run) if it cannot be skipped in part. `first` is the list's first command
  * word if that came at the end of an earlier transfer (NitroSystem sends it
@@ -1427,6 +1537,7 @@ static BOOL RunListInView(u32 first, const u32 *w, u32 count)
 #ifdef NTR_DEBUG_HOOKS
         gNtrDlCulled++;
 #endif
+        CHECK_SKIP_BEGIN(w, count); /* (con la FIFO como esta: el primer comando pendiente es de la lista) */
         if (first != 0) {
             fifo.need = 0; /* the pending first command is the list's */
             fifo.ops = 0;
@@ -1434,6 +1545,7 @@ static BOOL RunListInView(u32 first, const u32 *w, u32 count)
         PT_BEGIN(tRep);
         ReplayPart(&d->all);
         PT_END(GC_T_REPLAY, tRep);
+        CHECK_SKIP_END();
         return TRUE;
     }
 #ifdef NTR_DEBUG_HOOKS
@@ -1452,6 +1564,7 @@ static BOOL RunListInView(u32 first, const u32 *w, u32 count)
             gNtrDlChunksSkipped++;
 #endif
             GECNT(GC_CHUNK_SKIP, 1);
+            CHECK_SKIP_BEGIN(w + c->start, c->end - c->start);
             if (i == 0 && first != 0) {
                 fifo.need = 0;
                 fifo.ops = 0;
@@ -1459,13 +1572,20 @@ static BOOL RunListInView(u32 first, const u32 *w, u32 count)
             PT_BEGIN(tR);
             ReplayPart(&c->part);
             PT_END(GC_T_REPLAY, tR);
+            CHECK_SKIP_END();
         } else {
             GECNT(GC_CHUNK_DRAWN, 1);
 #ifdef NTR_DEBUG_HOOKS
             gNtrDlChunksDrawn++;
 #endif
             PT_BEGIN(tDr);
+#ifdef PORT_FRAMELOG
+            sGeOrigin = 1;
+#endif
             DecodeBlock(w + c->start, c->end - c->start);
+#ifdef PORT_FRAMELOG
+            sGeOrigin = 0;
+#endif
             PT_END(GC_T_DRAW, tDr);
         }
     }
@@ -1491,9 +1611,21 @@ static void FeedFifo(const u32 *w, u32 count)
     }
     GECNT(GC_FEEDS, 1);
     GECNT(GC_FEEDWORDS, count);
+#if defined(NTR_GE_PROFILE) || defined(PORT_FRAMELOG)
+    sInFeed = 1;
+#endif
+#ifdef PORT_FRAMELOG
+    u64 check0 = sGeCheckTicks;
+#endif
     u64 t0 = NtrHost_Ticks();
     FeedFifoTimed(w, count);
     gNtrGeTicks += NtrHost_Ticks() - t0;
+#ifdef PORT_FRAMELOG
+    gNtrGeTicks -= sGeCheckTicks - check0; /* las comprobaciones no cuentan */
+#endif
+#if defined(NTR_GE_PROFILE) || defined(PORT_FRAMELOG)
+    sInFeed = 0;
+#endif
 }
 
 static void FeedFifoTimed(const u32 *w, u32 count)
@@ -1516,7 +1648,13 @@ static void FeedFifoTimed(const u32 *w, u32 count)
         }
     }
     PT_BEGIN(tDec);
+#ifdef PORT_FRAMELOG
+    sGeOrigin = 2;
+#endif
     DecodeBlock(w, count);
+#ifdef PORT_FRAMELOG
+    sGeOrigin = 0;
+#endif
     PT_END(GC_T_DEC, tDec);
 }
 
@@ -1563,6 +1701,7 @@ static void ExecOp(u32 op, const u32 *p)
     u64 t = NtrHost_Ticks();
     NtrGe_Execute(op, p);
     GECNT(GC_T_EXEC, (NtrHost_Ticks() - t) * 4);
+    PT_SAMPLE(GC_T_EXEC);
 #else
     NtrGe_Execute(op, p);
 #endif
@@ -1614,6 +1753,7 @@ static void DecodeBlock(const u32 *w, u32 count)
                             u64 tt = NtrHost_Ticks();
                             TexCoordFromTexCoord();
                             GECNT(GC_T_TCOORD, (NtrHost_Ticks() - tt) * 4);
+                            PT_SAMPLE(GC_T_TCOORD);
                         } else {
                             TexCoordFromTexCoord();
                         }

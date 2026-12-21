@@ -1,4 +1,4 @@
-/* framelog_sd.h (v15) - registro compacto en sdmc:/3ds/pokehg/frames.txt
+/* framelog_sd.h (v16) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -11,6 +11,8 @@
  *    sprites saltados (objSkip) y, por pantalla, pasadas, fragmentos por tipo y subidas de texturas (SdLogGpu).
  *  - "# geo_cnt" (v15): contadores de geometria (ntr_gecnt.h) por frame y en los pesados; "# geo_t_ms" sus
  *    tiempos, solo con -DNTR_GE_PROFILE (make PORT_FRAMELOG=1 EXTRA_CFLAGS=-DNTR_GE_PROFILE).
+ *  - v16: "# geo_t_corr" (perfil: tiempos sin el coste del reloj, calibrado al escribir), "# geo_origen" (draw/dec),
+ *    "# geo_check" (comprobaciones de los cambios de la geometria) y "# memoria" (heap y memoria lineal).
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
@@ -55,6 +57,8 @@ enum { HV_BUSY, HV_GAME, HV_RENDER, HV_FLUSH, HV_GEO, HV_RASTER, HV_FS, HV_COMPO
 static u64 sHeavy[HV_N]; /* sumas: tiempos en unidades de 10 us, el resto en cuentas */
 /* Contadores de geometria (ntr_gecnt.h) sumados en el tramo: todos los frames y los pesados. */
 static u64 sGcSeg[GC_N], sGcHeavy[GC_N];
+/* "# memoria" (del tramo): el maximo del heap en uso y el minimo de memoria lineal libre (gPortPerf, cada 60 frames). */
+static u32 sMemUsedMaxKB, sMemLinearMinKB = 0xffffffffu;
 static char sSpikeBuf[SDLOG_SPIKEBUF];
 static u32 sSpikeLen, sSpikeCount;
 #ifdef SDLOG_ROWS
@@ -131,6 +135,106 @@ static void SdLogGeoLines(FILE *f, char *line, size_t size)
 #endif
 }
 
+#ifdef NTR_GE_PROFILE
+/* El coste del reloj (svcGetSystemTick) en ticks: "lectura" es lo que una medicion suma a su propio intervalo
+ * (de una lectura a la siguiente), "par" lo que cuesta un par entero visto desde una medicion que lo contiene. */
+static void SdGeCalibrate(double *readTk, double *pairTk)
+{
+    enum { CAL_N = 2000 };
+    u64 acc = 0, sink = 0;
+    for (int i = 0; i < CAL_N; i++) {
+        u64 a = svcGetSystemTick();
+        u64 b = svcGetSystemTick();
+        acc += b - a;
+    }
+    u64 t0 = svcGetSystemTick();
+    for (int i = 0; i < CAL_N; i++) {
+        u64 a = svcGetSystemTick();
+        u64 b = svcGetSystemTick();
+        sink += b - a;
+    }
+    u64 t1 = svcGetSystemTick();
+    *readTk = (double)acc / CAL_N;
+    *pairTk = (double)(t1 - t0) / CAL_N;
+    (void)sink;
+}
+#endif
+
+/* v16: "# geo_t_corr" (perfil), "# geo_origen", "# geo_check" y "# memoria". */
+static void SdLogGeoExtra(FILE *f, char *line, size_t size)
+{
+    double nf = sSegFrames ? (double)sSegFrames : 1.0, nh = sHeavyN ? (double)sHeavyN : 1.0;
+    int at;
+#ifdef NTR_GE_PROFILE
+    {
+        double rdTk, prTk;
+        SdGeCalibrate(&rdTk, &prTk);
+        const double tkMs = 268111.856; /* ticks por ms */
+        double rd = rdTk / tkMs, pr = prTk / tkMs;
+        const u64 *g = sGcHeavy;
+        #define TMS(k) ((double)g[k] / tkMs / nh)
+        #define SN(k) ((double)g[k] / nh)
+        double hash = TMS(GC_T_HASH) - SN(GC_S_HASH) * rd, cull = TMS(GC_T_CULL) - SN(GC_S_CULL) * rd;
+        double replay = TMS(GC_T_REPLAY) - SN(GC_S_REPLAY) * rd;
+        double poly = TMS(GC_T_POLY) - 4 * SN(GC_S_POLY) * rd;
+        double vert = TMS(GC_T_VERT) - 4 * SN(GC_S_VERT) * rd - 4 * SN(GC_S_POLY) * pr;
+        double light = TMS(GC_T_LIGHT) - 4 * SN(GC_S_LIGHT) * rd, exec = TMS(GC_T_EXEC) - 4 * SN(GC_S_EXEC) * rd;
+        double tcoord = TMS(GC_T_TCOORD) - 4 * SN(GC_S_TCOORD) * rd;
+        double nested = SN(GC_S_VERT) + SN(GC_S_POLY) + SN(GC_S_LIGHT) + SN(GC_S_EXEC) + SN(GC_S_TCOORD);
+        double drawDec = TMS(GC_T_DRAW) + TMS(GC_T_DEC) - (SN(GC_S_DRAW) + SN(GC_S_DEC)) * rd - nested * pr;
+        double inside = nested + SN(GC_S_HASH) + SN(GC_S_CULL) + SN(GC_S_REPLAY) + SN(GC_S_DRAW) + SN(GC_S_DEC);
+        double geo = (double)sHeavy[HV_GEO] / 100.0 / nh;
+        double feeds = SN(GC_FEEDS);
+        at = SdFmt(line, size, 0,
+            "# geo_t_corr (en frames pesados, n=%lu; ms sin el coste del reloj): lectura_us=%.3f par_us=%.3f hash=%.3f cull=%.3f "
+            "replay=%.3f draw+dec=%.3f vert=%.3f (con poly) poly=%.3f light=%.3f exec=%.3f tcoord=%.3f geo_medido=%.3f "
+            "geo_real=%.3f reloj_de_geo=%.3f (geo_real = sin perfil ni reloj; reloj_de_geo = lo que cuesta medir geo, tambien "
+            "en el build normal)\n",
+            (unsigned long)sHeavyN, rd * 1000.0, pr * 1000.0, hash, cull, replay, drawDec, vert, poly, light, exec, tcoord, geo,
+            geo - feeds * rd - inside * pr, feeds * pr);
+        #undef TMS
+        #undef SN
+        fwrite(line, 1, (size_t)at, f);
+    }
+#endif
+    static const struct { const char *name; int k; } org[] = {
+        { "verts", GC_VERTS_DRAW }, { "poly_in", GC_POLY_IN_DRAW }, { "d_clip", GC_D_CLIP_DRAW }, { "poly_out", GC_POLY_OUT_DRAW },
+    };
+    for (int heavy = 0; heavy < 2; heavy++) {
+        const u64 *src = heavy ? sGcHeavy : sGcSeg;
+        double n = heavy ? nh : nf;
+        at = SdFmt(line, size, 0, "# geo_origen (%s; draw = trozos dibujados de listas descartables, dec = el resto):",
+            heavy ? "en frames pesados" : "por frame");
+        for (size_t i = 0; i < sizeof(org) / sizeof(org[0]); i++) {
+            at += SdFmt(line, size, at, " %s_draw=%.0f %s_dec=%.0f", org[i].name, (double)src[org[i].k] / n, org[i].name,
+                (double)src[org[i].k + 1] / n);
+        }
+        line[at++] = '\n';
+        fwrite(line, 1, (size_t)at, f);
+    }
+    {
+        const u64 *g = sGcSeg;
+        double nk = g[GC_K_FRAMES] ? (double)g[GC_K_FRAMES] : 1.0;
+        at = SdFmt(line, size, 0,
+            "# geo_check (tramo, 1 de cada 4 frames 3D; los *_mal y f_con_poligonos/f_estado deben ser 0): frames=%llu "
+            "f_partes=%llu f_con_poligonos=%llu f_estado=%llu e=%llu e_mal=%llu c1=%llu c1_mal=%llu c2=%llu c2_mal=%llu d=%llu d_mal=%llu "
+            "check_ms=%.2f (por frame comprobado; no cuenta en geo)\n",
+            (unsigned long long)g[GC_K_FRAMES], (unsigned long long)g[GC_K_F_N], (unsigned long long)g[GC_K_F_POLY],
+            (unsigned long long)g[GC_K_F_STATE], (unsigned long long)g[GC_K_E_N], (unsigned long long)g[GC_K_E_BAD],
+            (unsigned long long)g[GC_K_C1_N], (unsigned long long)g[GC_K_C1_BAD], (unsigned long long)g[GC_K_C2_N],
+            (unsigned long long)g[GC_K_C2_BAD], (unsigned long long)g[GC_K_D_N], (unsigned long long)g[GC_K_D_BAD],
+            (double)g[GC_T_CHECK] / 268111.856 / nk);
+        fwrite(line, 1, (size_t)at, f);
+    }
+    at = SdFmt(line, size, 0,
+        "# memoria: heap_kb=%lu usado_kb=%lu usado_max_kb=%lu libre_min_kb=%ld lineal_libre_min_kb=%lu cache_rom_kb=%lu "
+        "fallos_heap=%lu (tramo; usado = malloc en uso, cada 60 frames)\n",
+        (unsigned long)gPortPerf.heapKB, (unsigned long)gPortPerf.heapUsedKB, (unsigned long)sMemUsedMaxKB,
+        (long)gPortPerf.heapKB - (long)sMemUsedMaxKB, (unsigned long)(sMemLinearMinKB == 0xffffffffu ? 0 : sMemLinearMinKB),
+        (unsigned long)gPortPerf.fileCacheKB, (unsigned long)gPortPerf.heapFailures);
+    fwrite(line, 1, (size_t)at, f);
+}
+
 static void SdLogHist(char *dst, size_t room, const u32 *h)
 {
     size_t n = 0;
@@ -197,7 +301,7 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v15 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+        const char *h = "# frames.txt v16 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
                         "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n"
                         "# geo_cnt = contadores de geometria (ntr_gecnt.h); geo_t_ms solo con -DNTR_GE_PROFILE.\n";
         fwrite(h, 1, strlen(h), f);
@@ -241,6 +345,7 @@ static void SdLogFlush(int summary)
         }
         fwrite(line, 1, (size_t)l, f);
         SdLogGeoLines(f, line, sizeof(line));
+        SdLogGeoExtra(f, line, sizeof(line));
         SdLogGpu(f);
         for (int k = 0; k < 24; k++) {
             if (gPortExtCnt[k] == 0) {
@@ -305,6 +410,8 @@ static void SdLogFlush(int summary)
     memset(sHeavy, 0, sizeof(sHeavy));
     memset(sGcSeg, 0, sizeof(sGcSeg));
     memset(sGcHeavy, 0, sizeof(sGcHeavy));
+    sMemUsedMaxKB = 0;
+    sMemLinearMinKB = 0xffffffffu;
     memset(gPortExtCnt, 0, sizeof(gPortExtCnt));
     memset(gPortEdgeCnt, 0, sizeof(gPortEdgeCnt));
     memset(gPortGpuStats, 0, sizeof(gPortGpuStats));
@@ -336,6 +443,10 @@ static void SdLogAdd(u32 i)
     sSpuTotal += spu;
     sFramesSeen++;
     sSegFrames++;
+    sMemUsedMaxKB = gPortPerf.heapUsedKB > sMemUsedMaxKB ? gPortPerf.heapUsedKB : sMemUsedMaxKB;
+    if (gPortPerf.linearFreeKB != 0 && gPortPerf.linearFreeKB < sMemLinearMinKB) {
+        sMemLinearMinKB = gPortPerf.linearFreeKB;
+    }
     u32 busy = gPortFrameLog.busy[i];
     sSumFrame += gPortFrameLog.frame[i];
     sSumBusy += busy;

@@ -57,10 +57,37 @@ enum {
     GC_D_CULL,      /* EmitPolygon: descartados por cara (trasera o delantera) */
     GC_D_FAR,       /* EmitPolygon: descartados, cruzan el plano lejano */
     GC_D_NCLIP,     /* EmitPolygon: menos de 3 vertices tras recortar */
+    GC_N_BASE,      /* (los de arriba existen en todo build; los de abajo, solo en el diagnostico) */
+    /* HG, frames.txt v16 (solo diagnostico). Mediciones de perfil hechas dentro de FeedFifo, en el orden de
+     * GC_T_HASH..GC_T_TCOORD: con el coste de leer el reloj, sirven para restar lo que el perfil infla. */
+    GC_S_HASH = GC_N_BASE, GC_S_CULL, GC_S_REPLAY, GC_S_DRAW, GC_S_DEC, GC_S_VERT, GC_S_POLY, GC_S_LIGHT, GC_S_EXEC, GC_S_TCOORD,
+    GC_S_OUTSIDE,   /* mediciones de perfil fuera de FeedFifo (no inflan geo) */
+    /* De donde vienen (PORT_FRAMELOG): trozos dibujados de listas descartables (draw) o lo demas (dec);
+     * cada par seguido: _DRAW, _DEC. */
+    GC_VERTS_DRAW, GC_VERTS_DEC,
+    GC_POLY_IN_DRAW, GC_POLY_IN_DEC,
+    GC_D_CLIP_DRAW, GC_D_CLIP_DEC,
+    GC_POLY_OUT_DRAW, GC_POLY_OUT_DEC,
+    /* Comprobaciones (PORT_FRAMELOG, 1 de cada 4 frames 3D): el camino nuevo contra el de antes. */
+    GC_K_FRAMES,    /* frames 3D comprobados */
+    GC_K_F_N,       /* partes descartadas por caja (listas o trozos) decodificadas aparte para comprobar */
+    GC_K_F_POLY,    /* ... que habrian dejado algun poligono (debe ser 0) */
+    GC_K_F_STATE,   /* ... cuyo estado tras ReplayPart difiere del de decodificarlas (debe ser 0) */
+    GC_K_E_N, GC_K_E_BAD,   /* E: multiplicaciones de matriz comprobadas / distintas */
+    GC_K_C1_N, GC_K_C1_BAD, /* C1: vertices convertidos a float al aceptarse, comprobados / distintos */
+    GC_K_C2_N, GC_K_C2_BAD, /* C2: coordenadas de textura por el atajo de identidad, comprobadas / distintas */
+    GC_K_D_N, GC_K_D_BAD,   /* D: VTX_10 y VTX_DIFF por el atajo de DecodeBlock, comprobados / distintos */
+    GC_T_CHECK,     /* ticks en las comprobaciones (se restan de geo) */
     GC_N
 };
 
-extern uint32_t gNtrGeCnt[GC_N];
+/* En el build normal el array no tiene los del diagnostico (asi el resto del codigo no cambia). */
+#if defined(PORT_FRAMELOG) || defined(NTR_GE_PROFILE)
+#define GC_ARRAY_N GC_N
+#else
+#define GC_ARRAY_N GC_N_BASE
+#endif
+extern uint32_t gNtrGeCnt[GC_ARRAY_N];
 #define GECNT(k, n) (gNtrGeCnt[(k)] += (uint32_t)(n))
 
 #endif
