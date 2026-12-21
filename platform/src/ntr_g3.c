@@ -1872,6 +1872,35 @@ static void ExecOp(u32 op, const u32 *p)
 #endif
 }
 
+#ifdef PORT_FRAMELOG
+/* Comprobacion (D): el atajo de VTX_10 (diff 0) y VTX_DIFF (diff 1) de DecodeBlock contra otra forma de sacar los
+ * campos de 10 bits con signo. */
+static void CheckVtx(u32 p0, int diff, s32 x, s32 y, s32 z)
+{
+    if (!sCheckOn) {
+        return;
+    }
+    s32 f[3];
+    for (int k = 0; k < 3; k++) {
+        u32 b = (p0 >> (10 * k)) & 0x3ff;
+        f[k] = (s32)b - ((b & 0x200) ? 0x400 : 0);
+    }
+    s32 ex, ey, ez;
+    if (diff) {
+        ex = ge.vx + f[0], ey = ge.vy + f[1], ez = ge.vz + f[2];
+    } else {
+        ex = f[0] * 64, ey = f[1] * 64, ez = f[2] * 64;
+    }
+    GECNT(GC_K_D_N, 1);
+    if (ex != x || ey != y || ez != z) {
+        GECNT(GC_K_D_BAD, 1);
+    }
+}
+#define CHECK_VTX(p0, diff, x, y, z) CheckVtx(p0, diff, x, y, z)
+#else
+#define CHECK_VTX(p0, diff, x, y, z) ((void)0)
+#endif
+
 static void DecodeBlock(const u32 *w, u32 count)
 {
     const u32 *end = w + count;
@@ -1961,6 +1990,22 @@ static void DecodeBlock(const u32 *w, u32 count)
                     SubmitVertex(ge.vx, (s16)(p0 & 0xffff), (s16)(p0 >> 16));
                     w++;
                     continue;
+                case G3OP_VTX_10: {
+                    GE_COUNT(op);
+                    s32 x = Sext(p0, 10) << 6, y = Sext(p0 >> 10, 10) << 6, z = Sext(p0 >> 20, 10) << 6;
+                    CHECK_VTX(p0, 0, x, y, z);
+                    SubmitVertex(x, y, z);
+                    w++;
+                    continue;
+                }
+                case G3OP_VTX_DIFF: {
+                    GE_COUNT(op);
+                    s32 x = ge.vx + Sext(p0, 10), y = ge.vy + Sext(p0 >> 10, 10), z = ge.vz + Sext(p0 >> 20, 10);
+                    CHECK_VTX(p0, 1, x, y, z);
+                    SubmitVertex(x, y, z);
+                    w++;
+                    continue;
+                }
                 case G3OP_VTX_16:
                     if (end - w >= 2) {
                         GE_COUNT(op);
