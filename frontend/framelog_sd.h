@@ -1,4 +1,4 @@
-/* framelog_sd.h (v18) - registro compacto en sdmc:/3ds/pokehg/frames.txt
+/* framelog_sd.h (v19) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -16,8 +16,9 @@
  *  - v17: "# vblank" (salto_vblank: pasos de logica, VBlank lanzados sin presentar, esperas saltadas).
  *  - v18: "# audio": una linea por segundo del tramo (las ultimas SDLOG_AUD_N) con la salida de AudioMain
  *    (muestras, veces y ms sin nada que tocar, CPU), lecturas cortas, arranques fallidos y el estado de sonido
- *    del juego (gSoundState, fades, BGM, reproductores, mapa). v18b: el handle 5 (ambiente de soundplate) y el db
- *    del campo con el fader en 128 y 96 (y 128 sin el limite de patches/nitrosystem/player.c.patch).
+ *    del juego (gSoundState, fades, BGM, reproductores, mapa).
+ *  - v19: en "# audio", el handle 5 (amb: ambiente de soundplate; seq, fader y db) y el db del campo con el fader
+ *    en 128 y 96 (y 128 sin el limite de patches/nitrosystem/player.c.patch).
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
@@ -423,7 +424,7 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v18 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+        const char *h = "# frames.txt v19 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
                         "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n"
                         "# geo_cnt = contadores de geometria (ntr_gecnt.h); geo_t_ms solo con -DNTR_GE_PROFILE.\n";
         fwrite(h, 1, strlen(h), f);
