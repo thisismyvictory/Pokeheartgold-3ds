@@ -979,6 +979,100 @@ static void PrefetchMain(void *arg)
     NtrFS_Prefetch(sPrefetchList, (int)(sizeof(sPrefetchList) / sizeof(sPrefetchList[0])), sCacheBytes - (4u << 20));
 }
 
+#ifdef PORT_FRAMELOG
+#include <unistd.h>
+#include "ntr_fsdiag.h"
+extern int __system_argc;
+extern char **__system_argv;
+
+/* diag9, "# banco_sd" (framelog_sd.h): cada metodo de leer la SD con peticiones de 8, 64 y 256 KB, 512 KB por prueba,
+ * cada prueba en otra zona del archivo (y con un hueco entre peticiones) para no medir ninguna cache. Metodos 0-3
+ * sobre romfs:/a/0/6/5 (19,5 MB): 0 lo que hace el port (sin bufer, en trozos de 8 KB), 1 fread con el bufer de
+ * newlib, 2 fread sin bufer de una vez (fs_directo), 3 read(); 4 FSFILE_Read sobre el propio .3dsx (donde esta el
+ * romfs), si se sabe su ruta. Luego NtrFS_DiagSelfTest. Corre antes de la precarga. */
+static void RunSdBench(void)
+{
+    PortSdBench *b = &gPortSdBench;
+    u8 *buf = malloc(256u << 10);
+    if (buf == NULL) {
+        return;
+    }
+    Handle fh = 0;
+    u64 fhSize = 0;
+    if (__system_argc > 0 && __system_argv != NULL && __system_argv[0] != NULL && strncmp(__system_argv[0], "sdmc:/", 6) == 0) {
+        const char *p = __system_argv[0] + 5;
+        snprintf(b->fsfilePath, sizeof(b->fsfilePath), "%s", p);
+        if (R_SUCCEEDED(FSUSER_OpenFileDirectly(&fh, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, p), FS_OPEN_READ, 0))
+            && R_SUCCEEDED(FSFILE_GetSize(fh, &fhSize)) && fhSize > (64ull << 20)) {
+            b->fsfileOk = 1;
+        }
+    }
+    const char *path = "romfs:/a/0/6/5";
+    for (int m = 0; m < SDB_METHODS; m++) {
+        for (int z = 0; z < SDB_SIZES; z++) {
+            u32 size = sSdbSize[z], n = (512u << 10) / size, k = (u32)(m * SDB_SIZES + z);
+            /* zona de la prueba: 1,5 MB cada una en a/0/6/5; en el .3dsx, desde 40 MB antes del final */
+            u64 base = m < 4 ? (u64)k * (1536u << 10) : fhSize - (40ull << 20) + (u64)(k - 12) * (1536u << 10);
+            FILE *f = NULL;
+            int fd = -1;
+            if (m < 4) {
+                f = fopen(path, "rb");
+                if (f == NULL) {
+                    continue;
+                }
+                if (m != 1) {
+                    setvbuf(f, NULL, _IONBF, 0);
+                }
+                if (m == 0 && z == 0) {
+                    struct stat st;
+                    b->blksize = fstat(fileno(f), &st) == 0 ? (s32)st.st_blksize : -1;
+                }
+                fd = fileno(f);
+            } else if (!b->fsfileOk) {
+                continue;
+            }
+            b->minTk[m][z] = ~0ull;
+            for (u32 r = 0; r < n; r++) {
+                u64 at = base + (u64)r * 2 * size;
+                u64 t0 = svcGetSystemTick();
+                u32 got = 0;
+                if (m == 0) {
+                    fseek(f, (long)at, SEEK_SET);
+                    got = (u32)Ntr_ReadPieces(buf, size, f);
+                } else if (m == 1 || m == 2) {
+                    fseek(f, (long)at, SEEK_SET);
+                    got = (u32)fread(buf, 1, size, f);
+                } else if (m == 3) {
+                    ssize_t g = lseek(fd, (off_t)at, SEEK_SET) == (off_t)at ? read(fd, buf, size) : -1;
+                    got = g > 0 ? (u32)g : 0;
+                } else {
+                    u32 g = 0;
+                    got = R_SUCCEEDED(FSFILE_Read(fh, &g, at, buf, size)) ? g : 0;
+                }
+                u64 dt = svcGetSystemTick() - t0;
+                b->requests[m][z]++;
+                b->bytes[m][z] += got;
+                b->errors[m][z] += got != size;
+                b->tk[m][z] += dt;
+                b->minTk[m][z] = dt < b->minTk[m][z] ? dt : b->minTk[m][z];
+                b->maxTk[m][z] = dt > b->maxTk[m][z] ? dt : b->maxTk[m][z];
+            }
+            if (f != NULL) {
+                fclose(f);
+            }
+        }
+    }
+    if (fh != 0) {
+        FSFILE_Close(fh);
+    }
+    free(buf);
+    u64 t0 = svcGetSystemTick();
+    NtrFS_DiagSelfTest(b->selfTest);
+    b->selfTestTk = svcGetSystemTick() - t0;
+    b->done = 1;
+}
+#endif
+
 static void StartFiles(bool isNew3DS)
 {
     extern u32 __ctru_heap_size;
@@ -987,6 +1081,9 @@ static void StartFiles(bool isNew3DS)
     s64 cap = isNew3DS ? 64 << 20 : 16 << 20;
     sCacheBytes = (u32)(spare < (8 << 20) ? 8 << 20 : spare > cap ? cap : spare);
     NtrFS_SetCacheSize(sCacheBytes);
+#ifdef PORT_FRAMELOG
+    RunSdBench(); /* antes de la precarga, que aun no ha empezado */
+#endif
     if (gNtrDebugSkip & NTR_SKIP_PREFETCH) {
         return;
     }

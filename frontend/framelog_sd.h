@@ -1,4 +1,4 @@
-/* framelog_sd.h (v20) - registro compacto en sdmc:/3ds/pokehg/frames.txt
+/* framelog_sd.h (v21) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -23,6 +23,9 @@
  *    lecturas, bytes, peticiones a la SD, aciertos y fallos de la cache, seek/fread/cerrojo/abrir y los 8 archivos
  *    que mas tardaron ("fs_arch"). Tiempos de 64 bits: no se saturan en 655,35 ms (las filas de "picos" si,
  *    vienen de gPortFrameLog en u16). fs_lenta lleva el numero de frame (f=).
+ *  - v21: "# banco_sd" (main_3ds.c, RunSdBench: al arrancar, con la precarga parada): MB/s y ms por peticion de
+ *    cada metodo de lectura de la SD en 8, 64 y 256 KB; y "# fs_directo_prueba": fs_directo frente a los trozos de
+ *    8 KB por FS_ReadFile, en la consola.
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
@@ -90,6 +93,23 @@ static SdAudSample sAud[SDLOG_AUD_N];
 static u32 sAudCount; /* muestras del tramo (se guardan las ultimas SDLOG_AUD_N) */
 static u64 sAudLastTk;
 static u32 sAudLastFrames, sAudLastStarved, sAudLastSilent, sAudLastCpu, sAudLastShort, sAudLastOpen, sAudLastFailed;
+/* "# banco_sd" (v21): lo rellena RunSdBench (main_3ds.c) al arrancar. */
+enum { SDB_METHODS = 5, SDB_SIZES = 3 };
+typedef struct {
+    u32 done; /* 1: medido */
+    s32 blksize; /* st_blksize del archivo del romfs (fstat) */
+    u32 fsfileOk; /* 1: se abrio el .3dsx por FS:USER */
+    char fsfilePath[64];
+    u32 requests[SDB_METHODS][SDB_SIZES], bytes[SDB_METHODS][SDB_SIZES], errors[SDB_METHODS][SDB_SIZES];
+    u64 tk[SDB_METHODS][SDB_SIZES], minTk[SDB_METHODS][SDB_SIZES], maxTk[SDB_METHODS][SDB_SIZES];
+    u32 selfTest[4]; /* NtrFS_DiagSelfTest: casos, distintos, bytes por pasada, primer caso distinto */
+    u64 selfTestTk;
+} PortSdBench;
+PortSdBench gPortSdBench;
+static const char *const sSdbMethod[SDB_METHODS] = { "trozos8K_actual", "fread_con_bufer", "fread_IONBF_una", "read",
+    "FSFILE_Read" };
+static const u32 sSdbSize[SDB_SIZES] = { 8u << 10, 64u << 10, 256u << 10 };
+
 /* "fs_frame" (v20): los frames con fs + abrir > 50 ms; se quedan los SDLOG_FSF_N peores del tramo. */
 #define SDLOG_FSF_N 64
 #define SDLOG_FSF_TK (SYSCLOCK_ARM11 / 20)
@@ -457,6 +477,36 @@ static void SdFsfKeep(u32 frame, const NtrFsDiagFrame *d)
     sFsf[k].d = *d;
 }
 
+static void SdLogSdBench(FILE *f, char *line, size_t size)
+{
+    const PortSdBench *b = &gPortSdBench;
+    if (!b->done) {
+        fputs("# banco_sd: no medido\n", f);
+        return;
+    }
+    int l = snprintf(line, size, "# banco_sd (al arrancar, precarga parada; >= 512 KB por prueba, cada una en otra zona): romfs:/a/0/6/5 st_blksize=%ld"
+        " | FSFILE_Read sobre %s (%s)\n", (long)b->blksize, b->fsfileOk ? b->fsfilePath : "-", b->fsfileOk ? "abierto" : "no disponible");
+    fwrite(line, 1, (size_t)l, f);
+    for (int m = 0; m < SDB_METHODS; m++) {
+        for (int z = 0; z < SDB_SIZES; z++) {
+            u32 n = b->requests[m][z];
+            if (n == 0) {
+                continue;
+            }
+            double ms = SdTkMs(b->tk[m][z]);
+            l = snprintf(line, size, "# banco_sd metodo=%s tam=%luKB peticiones=%lu bytes=%lu errores=%lu MB/s=%.2f ms_por_peticion=%.2f min=%.2f max=%.2f\n",
+                sSdbMethod[m], (unsigned long)(sSdbSize[z] >> 10), (unsigned long)n, (unsigned long)b->bytes[m][z],
+                (unsigned long)b->errors[m][z], ms > 0 ? (double)b->bytes[m][z] / 1048576.0 / (ms / 1000.0) : 0.0, ms / n,
+                SdTkMs(b->minTk[m][z]), SdTkMs(b->maxTk[m][z]));
+            fwrite(line, 1, (size_t)l, f);
+        }
+    }
+    l = snprintf(line, size, "# fs_directo_prueba: casos=%lu distintos=%lu bytes_por_pasada=%lu primer_distinto=%ld ms=%.0f (0 distintos = mismos bytes)\n",
+        (unsigned long)b->selfTest[0], (unsigned long)b->selfTest[1], (unsigned long)b->selfTest[2],
+        b->selfTest[3] == ~0u ? -1L : (long)b->selfTest[3], SdTkMs(b->selfTestTk));
+    fwrite(line, 1, (size_t)l, f);
+}
+
 static void SdLogFsFrames(FILE *f, char *line, size_t size)
 {
     int l = snprintf(line, size, "# fs_frames (fs + abrir > 50 ms; se guardan los %d peores del tramo, en orden de frame): n=%lu guardados=%lu\n",
@@ -522,7 +572,7 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v20 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+        const char *h = "# frames.txt v21 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
                         "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n"
                         "# geo_cnt = contadores de geometria (ntr_gecnt.h); geo_t_ms solo con -DNTR_GE_PROFILE.\n";
         fwrite(h, 1, strlen(h), f);
@@ -616,6 +666,7 @@ static void SdLogFlush(int summary)
         }
         gNtrFsSlowCount = 0;
         SdLogFsFrames(f, line, sizeof(line));
+        SdLogSdBench(f, line, sizeof(line));
     }
 #ifdef SDLOG_ROWS
     if (sRowLen > 0) {

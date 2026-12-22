@@ -32,6 +32,7 @@ void NtrFS_DiagTake(NtrFsDiagFrame *out); /* copia lo del frame en curso y lo po
 const char *NtrFS_DiagPath(int entry);
 extern uint32_t gNtrFsFrameNo; /* numero del frame en curso (lo pone framelog_sd.h) */
 extern uint32_t gNtrFsSlowFrame[24]; /* el frame de cada fs_lenta */
+void NtrFS_DiagSelfTest(uint32_t out[4]); /* diag9: fs_directo frente a trozos de 8 KB (ntr_sys.c) */
 
 #endif
 #endif

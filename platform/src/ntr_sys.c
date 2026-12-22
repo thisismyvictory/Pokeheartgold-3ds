@@ -867,6 +867,92 @@ u32 FS_GetLength(FSFile *file) { return file->size; }
 u32 FS_GetPosition(FSFile *file) { return file->pos; }
 #ifdef PORT_FRAMELOG
 const char *NtrFS_DiagPath(int entry) { return entry >= 0 && entry < sNumFiles ? sFiles[entry].path : "otros"; }
+
+/* diag9: fs_directo frente a los trozos de 8 KB en la consola. Las mismas lecturas por FS_ReadFile con cada metodo,
+ * vaciando la cache antes de cada pasada, y una suma (FNV-1a) del valor devuelto, la posicion final y los bytes de
+ * cada una. Se llama al arrancar, antes de la precarga. out: casos, casos distintos, bytes leidos por pasada, el
+ * primer caso distinto (o ~0). */
+static void DiagDropCache(void)
+{
+    for (int b = 0; b < sNumBlocks; b++) {
+        if (sBlocks[b].entry >= 0) {
+            Rekey(&sBlocks[b], -1, 0);
+        }
+    }
+}
+
+static u32 Fnv(u32 h, const void *p, u32 n)
+{
+    const u8 *c = p;
+    for (u32 i = 0; i < n; i++) {
+        h = (h ^ c[i]) * 16777619u;
+    }
+    return h;
+}
+
+void NtrFS_DiagSelfTest(u32 out[4])
+{
+    static const char *const files[] = { "data/sound/gs_sound_data.sdat", "a/0/6/5", "data/eoo.dat" };
+    static const s32 lens[] = { 1, 100, 8191, 8192, 8193, 16385, 40000, 98305 };
+    enum { NCASES = 3 * 8 * 4 };
+    static u32 sum[2][NCASES];
+    u8 *buf = malloc(98305);
+    int saved = sFsDirect;
+    out[0] = out[1] = out[2] = 0;
+    out[3] = ~0u;
+    if (buf == NULL) {
+        return;
+    }
+    for (int method = 0; method < 2; method++) {
+        sFsDirect = method;
+        DiagDropCache();
+        u32 seed = 12345, k = 0, bytes = 0;
+        for (u32 fi = 0; fi < 3; fi++) {
+            FSFile f;
+            FS_InitFile(&f);
+            BOOL open = FS_OpenFile(&f, files[fi]);
+            u32 size = open ? FS_GetLength(&f) : 0;
+            for (u32 li = 0; li < 8; li++) {
+                for (int kind = 0; kind < 4; kind++, k++) {
+                    seed = seed * 1103515245u + 12345u;
+                    u32 len = (u32)lens[li];
+                    u32 pos = kind == 0 ? (size ? seed % size : 0) /* al azar */
+                        : kind == 1 ? (size > len / 2 ? size - len / 2 : 0) /* cruza el final */
+                        : kind == 2 ? size /* en el final */
+                        : (seed % (size / 8192 + 1)) * 8192; /* alineada a pieza */
+                    pos = pos > size ? size : pos;
+                    memset(buf, 0xA5, len);
+                    s32 n = -2;
+                    u32 after = 0;
+                    if (open && FS_SeekFile(&f, (s32)pos, FS_SEEK_SET)) {
+                        n = FS_ReadFile(&f, buf, (s32)len);
+                        after = FS_GetPosition(&f);
+                    }
+                    bytes += n > 0 ? (u32)n : 0;
+                    u32 h = Fnv(2166136261u, &n, sizeof(n));
+                    h = Fnv(h, &after, sizeof(after));
+                    sum[method][k] = Fnv(h, buf, len);
+                }
+            }
+            if (open) {
+                FS_CloseFile(&f);
+            }
+        }
+        out[2] = bytes;
+    }
+    for (u32 k = 0; k < NCASES; k++) {
+        out[0]++;
+        if (sum[0][k] != sum[1][k]) {
+            out[1]++;
+            out[3] = out[3] == ~0u ? k : out[3];
+        }
+    }
+    free(buf);
+    sFsDirect = saved;
+    DiagDropCache();
+    NtrFsDiagFrame discard;
+    NtrFS_DiagTake(&discard);
+}
 #endif
 
 /* Cache maintenance: host memory is coherent, nothing to do. */
