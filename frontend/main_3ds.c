@@ -268,6 +268,31 @@ static void QueueWaveBuf(ndspWaveBuf *wb, int frames)
     sNextWaveBuf = (sNextWaveBuf + 1) % AUDIO_BUFS;
 }
 
+#ifdef PORT_FRAMELOG
+/* Diag (frames.txt "# audio", framelog_sd.h): el tiempo que NDSP estuvo sin nada que tocar y el hueco mas largo
+ * desde la ultima muestra (framelog_sd.h lo pone a 0), en unidades de 10 us. El hueco va de cuando se acaba lo
+ * encolado (sAudPlayEnd, estimado con la duracion de cada buffer) a cuando se encola el primero tras quedarse
+ * seco; solo se cuenta si al despertar los AUDIO_BUFS buffers estaban ya tocados. */
+u32 gPortAudSilent10us, gPortAudGapMax10us;
+static u64 sAudPlayEnd;
+#define AUD_CHUNK_TICKS ((u64)((double)AUDIO_CHUNK * SYSCLOCK_ARM11 / NTR_SOUND_RATE))
+
+static void AudNoteQueued(bool starved)
+{
+    u64 now = svcGetSystemTick();
+    if (starved && sAudPlayEnd != 0 && now > sAudPlayEnd) {
+        u32 gap = (u32)((now - sAudPlayEnd) * 100000 / SYSCLOCK_ARM11);
+        __atomic_add_fetch(&gPortAudSilent10us, gap, __ATOMIC_RELAXED);
+        if (gap > __atomic_load_n(&gPortAudGapMax10us, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&gPortAudGapMax10us, gap, __ATOMIC_RELAXED);
+        }
+    }
+    u64 end = (sAudPlayEnd > now ? sAudPlayEnd : now) + AUD_CHUNK_TICKS;
+    u64 most = now + AUDIO_BUFS * AUD_CHUNK_TICKS;
+    sAudPlayEnd = end < most ? end : most;
+}
+#endif
+
 static void AudioMain(void *arg)
 {
     (void)arg;
@@ -282,8 +307,15 @@ static void AudioMain(void *arg)
         if (free == AUDIO_BUFS && gPortPerf.soundFrames != 0) {
             gPortPerf.soundStarved++;
         }
+#ifdef PORT_FRAMELOG
+        bool starved = free == AUDIO_BUFS && gPortPerf.soundFrames != 0;
+#endif
         for (ndspWaveBuf *wb; (wb = FreeWaveBuf()) != NULL;) {
             NtrSound_Render(wb->data_pcm16, AUDIO_CHUNK);
+#ifdef PORT_FRAMELOG
+            AudNoteQueued(starved);
+            starved = false;
+#endif
             QueueWaveBuf(wb, AUDIO_CHUNK);
             gPortPerf.soundFrames += AUDIO_CHUNK;
         }

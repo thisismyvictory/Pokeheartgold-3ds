@@ -1,4 +1,4 @@
-/* framelog_sd.h (v17) - registro compacto en sdmc:/3ds/pokehg/frames.txt
+/* framelog_sd.h (v18) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -14,6 +14,9 @@
  *  - v16: "# geo_t_corr" (perfil: tiempos sin el coste del reloj, calibrado al escribir), "# geo_origen" (draw/dec),
  *    "# geo_check" (comprobaciones de los cambios de la geometria) y "# memoria" (heap y memoria lineal).
  *  - v17: "# vblank" (salto_vblank: pasos de logica, VBlank lanzados sin presentar, esperas saltadas).
+ *  - v18: "# audio": una linea por segundo del tramo (las ultimas SDLOG_AUD_N) con la salida de AudioMain
+ *    (muestras, veces y ms sin nada que tocar, CPU), lecturas cortas, arranques fallidos y el estado de sonido
+ *    del juego (gSoundState, fades, BGM, reproductores, mapa).
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
@@ -24,6 +27,7 @@
 #include "ntr_gecnt.h"
 #include "port_sd_paths.h"
 #include "gpu2d_3ds.h"
+#include "port_sound_diag.h"
 
 #ifndef SDLOG_PATH
 #define SDLOG_PATH PORT_SD_FRAMES
@@ -62,6 +66,23 @@ static u64 sGcSeg[GC_N], sGcHeavy[GC_N];
 static u32 sMemUsedMaxKB, sMemLinearMinKB = 0xffffffffu;
 /* "# vblank" (del tramo): los contadores de salto_vblank al empezar el tramo. */
 static u32 sVbSteps0, sVbRaised0, sVbSkips0;
+/* "# audio" (v18): una muestra por segundo, en un anillo con las ultimas SDLOG_AUD_N del tramo. */
+#define SDLOG_AUD_N 300
+extern u32 gPortAudSilent10us, gPortAudGapMax10us; /* main_3ds.c, AudioMain */
+extern struct {
+    u32 openFailures, shortReads, lastErrno, openFiles;
+    char lastPath[128];
+} gNtrFsTrouble; /* ntr_sys.c */
+typedef struct {
+    u32 ms, frame, dtMs; /* desde el arranque; frame = numero de frame (como en los picos); dt = de la anterior */
+    u32 sndFrames, starved, silent10us, gapMax10us, cpuUs; /* del segundo */
+    u32 shortReads, openFailures, startFailed, startFailedSeq; /* shortReads/openFailures/startFailed: del segundo */
+    PortSoundDiag snd;
+} SdAudSample;
+static SdAudSample sAud[SDLOG_AUD_N];
+static u32 sAudCount; /* muestras del tramo (se guardan las ultimas SDLOG_AUD_N) */
+static u64 sAudLastTk;
+static u32 sAudLastFrames, sAudLastStarved, sAudLastSilent, sAudLastCpu, sAudLastShort, sAudLastOpen, sAudLastFailed;
 static char sSpikeBuf[SDLOG_SPIKEBUF];
 static u32 sSpikeLen, sSpikeCount;
 #ifdef SDLOG_ROWS
@@ -252,6 +273,85 @@ static void SdLogGeoExtra(FILE *f, char *line, size_t size)
     }
 }
 
+/* Una muestra de "# audio" si paso un segundo desde la anterior (en el hilo principal, cada frame presentado). */
+static void SdAudSample1(void)
+{
+    u64 now = svcGetSystemTick();
+    if (sAudLastTk == 0) {
+        sAudLastTk = now;
+        sAudLastFrames = gPortPerf.soundFrames;
+        sAudLastStarved = gPortPerf.soundStarved;
+        sAudLastSilent = __atomic_load_n(&gPortAudSilent10us, __ATOMIC_RELAXED);
+        sAudLastCpu = gPortPerf.soundUs;
+        sAudLastShort = gNtrFsTrouble.shortReads;
+        sAudLastOpen = gNtrFsTrouble.openFailures;
+        sAudLastFailed = gPortSndStartFailed;
+        (void)__atomic_exchange_n(&gPortAudGapMax10us, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    if (now - sAudLastTk < SYSCLOCK_ARM11) {
+        return;
+    }
+    SdAudSample *a = &sAud[sAudCount++ % SDLOG_AUD_N];
+    a->ms = (u32)(now / (SYSCLOCK_ARM11 / 1000));
+    a->frame = gPortFrameLog.count;
+    a->dtMs = (u32)((now - sAudLastTk) / (SYSCLOCK_ARM11 / 1000));
+    sAudLastTk = now;
+    u32 v;
+    v = gPortPerf.soundFrames, a->sndFrames = v - sAudLastFrames, sAudLastFrames = v;
+    v = gPortPerf.soundStarved, a->starved = v - sAudLastStarved, sAudLastStarved = v;
+    v = __atomic_load_n(&gPortAudSilent10us, __ATOMIC_RELAXED), a->silent10us = v - sAudLastSilent, sAudLastSilent = v;
+    a->gapMax10us = __atomic_exchange_n(&gPortAudGapMax10us, 0, __ATOMIC_RELAXED);
+    v = gPortPerf.soundUs, a->cpuUs = v - sAudLastCpu, sAudLastCpu = v;
+    v = gNtrFsTrouble.shortReads, a->shortReads = v - sAudLastShort, sAudLastShort = v;
+    v = gNtrFsTrouble.openFailures, a->openFailures = v - sAudLastOpen, sAudLastOpen = v;
+    v = gPortSndStartFailed, a->startFailed = v - sAudLastFailed, sAudLastFailed = v;
+    a->startFailedSeq = gPortSndStartFailedSeq;
+    Port_SoundDiagRead(&a->snd);
+}
+
+static int SdAudPlayer(char *line, size_t size, int at, const char *name, const PortSndPlayerDiag *p)
+{
+    return SdFmt(line, size, at, " | %s: n=%lu seq=%ld st=%ld pausa=%ld db=%ld fader=%ld/%ld", name, (unsigned long)p->playing,
+        (long)p->seqNo, (long)p->status, (long)p->paused, (long)p->volDb, (long)p->faderTarget, (long)p->faderLeft);
+}
+
+/* "# audio": las muestras del tramo, de la mas antigua a la mas reciente. */
+static void SdLogAudio(FILE *f, char *line, size_t size)
+{
+    u32 n = sAudCount < SDLOG_AUD_N ? sAudCount : SDLOG_AUD_N;
+    int at = SdFmt(line, size, 0,
+        "# audio (tramo, 1 por segundo; %lu muestras, se escriben las ultimas %lu; modo=%lu; NDSP espera ~%.0f muestras/s): "
+        "t_s f dt_ms | muestras (%% de lo esperado) seco=veces silencio_ms hueco_max_ms cpu_audio_ms | lect_cortas "
+        "abrir_mal arranques_mal (ult_seq) | estado fade tras_fade bgm cola campo_seq desact pausa_campo pausa_bgm espera_fanf "
+        "mapa | por reproductor (campo, bgm, me): n=sonando seq st=0 parado/1 sonando/2 saliendo pausa db=volumen*10 "
+        "(0 lleno, <=-723 mudo) fader=destino/frames_que_faltan\n",
+        (unsigned long)sAudCount, (unsigned long)n, (unsigned long)gPortPerf.soundMode, NTR_SOUND_RATE);
+    fwrite(line, 1, (size_t)at, f);
+    for (u32 k = sAudCount - n; k != sAudCount; k++) {
+        const SdAudSample *a = &sAud[k % SDLOG_AUD_N];
+        const PortSoundDiag *d = &a->snd;
+        double expect = (double)a->dtMs * NTR_SOUND_RATE / 1000.0;
+        at = SdFmt(line, size, 0,
+            "# audio t=%lu.%03lu f=%lu dt=%lu | muestras=%lu (%.0f%%) seco=%lu silencio_ms=%lu.%02lu hueco_max_ms=%lu.%02lu "
+            "cpu_audio_ms=%lu | lect_cortas=%lu abrir_mal=%lu arranques_mal=%lu (ult=%lu) | estado=%lu fade=%ld tras_fade=%ld "
+            "bgm=%lu cola=%lu campo_seq=%lu desact=%lu pausa_campo=%lu pausa_bgm=%lu espera_fanf=%lu mapa=%ld",
+            (unsigned long)(a->ms / 1000), (unsigned long)(a->ms % 1000), (unsigned long)a->frame, (unsigned long)a->dtMs,
+            (unsigned long)a->sndFrames, expect > 0 ? 100.0 * a->sndFrames / expect : 0.0, (unsigned long)a->starved,
+            (unsigned long)(a->silent10us / 100), (unsigned long)(a->silent10us % 100), (unsigned long)(a->gapMax10us / 100),
+            (unsigned long)(a->gapMax10us % 100), (unsigned long)(a->cpuUs / 1000), (unsigned long)a->shortReads,
+            (unsigned long)a->openFailures, (unsigned long)a->startFailed, (unsigned long)a->startFailedSeq,
+            (unsigned long)d->state, (long)d->fadeTimer, (long)d->afterFadeDelayTimer, (unsigned long)d->currentSeqNo,
+            (unsigned long)d->queuedSeqNo, (unsigned long)d->fieldSeqNo, (unsigned long)d->bgmDisabled, (unsigned long)d->fieldPaused,
+            (unsigned long)d->bgmPaused, (unsigned long)d->fanfareWait, (long)d->mapId);
+        at += SdAudPlayer(line, size, at, "campo", &d->field);
+        at += SdAudPlayer(line, size, at, "bgm", &d->bgm);
+        at += SdAudPlayer(line, size, at, "me", &d->me);
+        line[at++] = '\n';
+        fwrite(line, 1, (size_t)at, f);
+    }
+}
+
 static void SdLogHist(char *dst, size_t room, const u32 *h)
 {
     size_t n = 0;
@@ -318,7 +418,7 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v17 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+        const char *h = "# frames.txt v18 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
                         "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n"
                         "# geo_cnt = contadores de geometria (ntr_gecnt.h); geo_t_ms solo con -DNTR_GE_PROFILE.\n";
         fwrite(h, 1, strlen(h), f);
@@ -364,6 +464,7 @@ static void SdLogFlush(int summary)
         SdLogGeoLines(f, line, sizeof(line));
         SdLogGeoExtra(f, line, sizeof(line));
         SdLogGpu(f);
+        SdLogAudio(f, line, sizeof(line));
         for (int k = 0; k < 24; k++) {
             if (gPortExtCnt[k] == 0) {
                 continue;
@@ -432,6 +533,7 @@ static void SdLogFlush(int summary)
     sVbSteps0 = gNtrLogicSteps;
     sVbRaised0 = gNtrVBlankRaised;
     sVbSkips0 = gNtrVBlankSkips;
+    sAudCount = 0;
     memset(gPortExtCnt, 0, sizeof(gPortExtCnt));
     memset(gPortEdgeCnt, 0, sizeof(gPortEdgeCnt));
     memset(gPortGpuStats, 0, sizeof(gPortGpuStats));
@@ -463,6 +565,7 @@ static void SdLogAdd(u32 i)
     sSpuTotal += spu;
     sFramesSeen++;
     sSegFrames++;
+    SdAudSample1();
     sMemUsedMaxKB = gPortPerf.heapUsedKB > sMemUsedMaxKB ? gPortPerf.heapUsedKB : sMemUsedMaxKB;
     if (gPortPerf.linearFreeKB != 0 && gPortPerf.linearFreeKB < sMemLinearMinKB) {
         sMemLinearMinKB = gPortPerf.linearFreeKB;

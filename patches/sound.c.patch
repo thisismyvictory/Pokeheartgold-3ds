@@ -1,0 +1,68 @@
+--- a/sound.c
++++ b/sound.c
+@@ -492,6 +492,10 @@
+ 
+ void GF_SndOnStartSeqFailed(u16 unk) {
+ #pragma unused(unk)
++#ifdef PORT_FRAMELOG
++    extern void Port_SndStartFailed(u16 seqNo); // al final del fichero
++    Port_SndStartFailed(unk);
++#endif
+ }
+ 
+ BOOL GF_SndWorkMicCounterFull(void) {
+@@ -521,3 +525,54 @@
+     work = GetSoundDataPointer();
+     return work->gbSoundsVolume;
+ }
++
++#ifdef PORT_FRAMELOG
++// Port (diagnostico, frames.txt "# audio"): el estado de sonido del juego y sus reproductores, leido en el
++// hilo principal, que es el unico que los cambia.
++#include <nnsys/snd/player.h>
++#include "port_sound_diag.h"
++#include "save.h"
++#include "save_local_field_data.h"
++
++uint32_t gPortSndStartFailed, gPortSndStartFailedSeq;
++
++void Port_SndStartFailed(u16 seqNo) {
++    gPortSndStartFailed++;
++    gPortSndStartFailedSeq = seqNo;
++}
++
++static void Port_SndPlayerDiagRead(PortSndPlayerDiag *d, int playerNo, enum SoundHandleNo handleNo) {
++    NNSSndSeqPlayer *p = GF_GetSoundHandle(handleNo)->player;
++    d->playing = GF_SndPlayerCountPlayingSeqByPlayerNo(playerNo);
++    if (p == NULL) {
++        d->seqNo = -1;
++        d->status = d->paused = d->volDb = d->faderTarget = d->faderLeft = 0;
++        return;
++    }
++    d->seqNo = p->seqNo;
++    d->status = p->status;
++    d->paused = p->pauseFlag;
++    d->volDb = p->volume;
++    d->faderTarget = p->fader.target >> 8; // FADER_SHIFT (player.c)
++    d->faderLeft = p->fader.frame - p->fader.counter;
++}
++
++void Port_SoundDiagRead(PortSoundDiag *d) {
++    SND_WORK *work = GetSoundDataPointer();
++    d->state = gSoundState;
++    d->fadeTimer = work->fadeTimer;
++    d->afterFadeDelayTimer = work->afterFadeDelayTimer;
++    d->currentSeqNo = work->currentSeqNo;
++    d->queuedSeqNo = work->queuedSeqNo;
++    d->fieldSeqNo = work->fieldSeqNo;
++    d->bgmDisabled = work->bgmDisabled;
++    d->fieldPaused = work->fieldPlayerPaused;
++    d->bgmPaused = work->bgmPlayerPaused;
++    d->fanfareWait = work->afterFanfareWaitTimer;
++    SaveData *save = SaveData_Get();
++    d->mapId = save != NULL ? LocalFieldData_GetCurrentPosition(Save_LocalFieldData_Get(save))->mapId : -1;
++    Port_SndPlayerDiagRead(&d->field, PLAYER_FIELD, SND_HANDLE_FIELD);
++    Port_SndPlayerDiagRead(&d->bgm, PLAYER_BGM, SND_HANDLE_BGM);
++    Port_SndPlayerDiagRead(&d->me, PLAYER_ME, SND_HANDLE_ME);
++}
++#endif
