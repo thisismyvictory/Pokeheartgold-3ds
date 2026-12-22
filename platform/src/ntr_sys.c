@@ -325,6 +325,44 @@ static void NoteTrouble(u32 *counter, const char *path)
 }
 u32 gNtrFsGameOpens, gNtrFsGameReads; /* what the game asked for */
 
+#ifdef PORT_FRAMELOG
+/* diag8: lo que el juego lee en el frame en curso (ntr_fsdiag.h). FSD(...) solo existe en el build de diagnostico. */
+#include "ntr_fsdiag.h"
+#define FSD(...) __VA_ARGS__
+static NtrFsDiagFrame sFsd;
+uint32_t gNtrFsFrameNo, gNtrFsSlowFrame[24];
+
+void NtrFS_DiagTake(NtrFsDiagFrame *out)
+{
+    *out = sFsd;
+    memset(&sFsd, 0, sizeof(sFsd));
+}
+
+static void FsdNoteRead(int entry, u32 asked, u32 got, u32 sd, u64 lockTk, u64 readTk)
+{
+    sFsd.reads++;
+    sFsd.bytesAsked += asked, sFsd.bytesGot += got, sFsd.bytesSd += sd;
+    sFsd.lockTk += lockTk, sFsd.readTk += lockTk + readTk;
+    NtrFsDiagFile *d = NULL;
+    for (u32 k = 0; k < sFsd.nFiles; k++) {
+        if (sFsd.file[k].entry == entry) {
+            d = &sFsd.file[k];
+        }
+    }
+    if (d == NULL && sFsd.nFiles < NTR_FSD_FILES) {
+        d = &sFsd.file[sFsd.nFiles++];
+        d->entry = entry;
+    }
+    if (d == NULL) {
+        d = &sFsd.other;
+        d->entry = -1;
+    }
+    d->reads++, d->bytesAsked += asked, d->bytesSd += sd, d->ticks += readTk;
+}
+#else
+#define FSD(...)
+#endif
+
 void NtrFS_SetCacheSize(u32 bytes)
 {
     if (sBlocks == NULL) {
@@ -435,6 +473,7 @@ BOOL FS_ConvertPathToFileID(FSFileID *id, const char *path)
 static int OpenEntry(const char *path, BOOL forGame)
 {
     gNtrFsGameOpens += forGame;
+    FSD(sFsd.opens += forGame;)
     while (*path == '/') {
         path++;
     }
@@ -446,6 +485,7 @@ static int OpenEntry(const char *path, BOOL forGame)
     }
     char full[512];
     snprintf(full, sizeof(full), "%s/%s", sRoot, path);
+    FSD(u64 tOpen = NtrHost_Ticks();)
     FILE *f = fopen(full, "rb");
     if (f == NULL || (i == sNumFiles && sNumFiles == FS_MAX_FILES) || strlen(path) >= sizeof(sFiles[0].path)) {
         if (forGame) {
@@ -460,6 +500,7 @@ static int OpenEntry(const char *path, BOOL forGame)
     setvbuf(f, NULL, _IONBF, 0); /* reads are whole pieces */
     fseek(f, 0, SEEK_END);
     u32 size = (u32)ftell(f);
+    FSD(if (forGame) { sFsd.opensSd++; sFsd.openTk += NtrHost_Ticks() - tOpen; })
     if (!forGame) {
         fclose(f);
         f = NULL;
@@ -557,12 +598,16 @@ static BOOL FillBlock(FsEntry *e, FsBlock *b, u32 from, u32 to)
 {
     for (u32 p = from / FS_PIECE_SIZE; p * FS_PIECE_SIZE < to; p++) {
         if (b->pieces & (1u << p)) {
+            FSD(sFsd.hits++;)
             continue;
         }
         u32 at = p * FS_PIECE_SIZE;
         u32 length = b->length - at < FS_PIECE_SIZE ? b->length - at : FS_PIECE_SIZE;
+        FSD(u64 ts0 = NtrHost_Ticks();)
         fseek(e->f, (long)(b->index * FS_BLOCK_SIZE + at), SEEK_SET);
+        FSD(u64 ts1 = NtrHost_Ticks();)
         size_t got = fread(b->data + at, 1, length, e->f);
+        FSD(sFsd.seekTk += ts1 - ts0; sFsd.freadTk += NtrHost_Ticks() - ts1; sFsd.sdReads++; sFsd.misses++;)
 #ifdef NTR_DEBUG_HOOKS
         if (getenv("PORT_FSLOG")) {
             printf("fs read %s block %u piece %u (%u bytes)\n", e->path, b->index, p, length);
@@ -600,9 +645,11 @@ s32 FS_ReadFile(FSFile *file, void *dest, s32 size)
     Unlock();
     u64 t2 = NtrHost_Ticks();
     gNtrFsTicks += t2 - t0;
+    FSD(if (e != NULL) { FsdNoteRead((int)(e - sFiles), (u32)size, n > 0 ? (u32)n : 0, host1 - host0, t1 - t0, t2 - t1); })
     if (t2 - t0 > FS_SLOW_TICKS && e != NULL) {
         u32 k = gNtrFsSlowCount++;
         if (k < FS_SLOW_MAX) {
+            FSD(gNtrFsSlowFrame[k] = gNtrFsFrameNo;)
             size_t len = strlen(e->path);
             snprintf(gNtrFsSlowPath[k], sizeof(gNtrFsSlowPath[k]), "%s", e->path + (len > 47 ? len - 47 : 0));
             gNtrFsSlowVal[k][0] = pos0;
@@ -639,8 +686,11 @@ static s32 ReadFile(FSFile *file, void *dest, s32 size)
                 n += FS_BLOCK_SIZE;
             }
             n = n < left ? n : left;
+            FSD(u64 ts0 = NtrHost_Ticks();)
             fseek(e->f, (long)file->pos, SEEK_SET);
+            FSD(u64 ts1 = NtrHost_Ticks();)
             size_t got = Ntr_ReadPieces(out, n, e->f);
+            FSD(sFsd.seekTk += ts1 - ts0; sFsd.freadTk += NtrHost_Ticks() - ts1; sFsd.sdReads++; sFsd.direct++;)
 #ifdef NTR_DEBUG_HOOKS
             if (getenv("PORT_FSLOG")) {
                 printf("fs read %s at %u (%u bytes, direct)\n", e->path, file->pos, n);
@@ -766,6 +816,9 @@ void NtrFS_Prefetch(const char *const *paths, int count, u32 budget)
 
 u32 FS_GetLength(FSFile *file) { return file->size; }
 u32 FS_GetPosition(FSFile *file) { return file->pos; }
+#ifdef PORT_FRAMELOG
+const char *NtrFS_DiagPath(int entry) { return entry >= 0 && entry < sNumFiles ? sFiles[entry].path : "otros"; }
+#endif
 
 /* Cache maintenance: host memory is coherent, nothing to do. */
 void DC_FlushRange(const void *startAddr, u32 nBytes) { (void)startAddr; (void)nBytes; }

@@ -1,4 +1,4 @@
-/* framelog_sd.h (v19) - registro compacto en sdmc:/3ds/pokehg/frames.txt
+/* framelog_sd.h (v20) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -19,6 +19,10 @@
  *    del juego (gSoundState, fades, BGM, reproductores, mapa).
  *  - v19: en "# audio", el handle 5 (amb: ambiente de soundplate; seq, fader y db) y el db del campo con el fader
  *    en 128 y 96 (y 128 sin el limite de patches/nitrosystem/player.c.patch).
+ *  - v20: "fs_frame": los frames con fs + abrir > 50 ms (los SDLOG_FSF_N peores del tramo, en orden de frame):
+ *    lecturas, bytes, peticiones a la SD, aciertos y fallos de la cache, seek/fread/cerrojo/abrir y los 8 archivos
+ *    que mas tardaron ("fs_arch"). Tiempos de 64 bits: no se saturan en 655,35 ms (las filas de "picos" si,
+ *    vienen de gPortFrameLog en u16). fs_lenta lleva el numero de frame (f=).
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
@@ -30,6 +34,7 @@
 #include "port_sd_paths.h"
 #include "gpu2d_3ds.h"
 #include "port_sound_diag.h"
+#include "ntr_fsdiag.h"
 
 #ifndef SDLOG_PATH
 #define SDLOG_PATH PORT_SD_FRAMES
@@ -85,6 +90,15 @@ static SdAudSample sAud[SDLOG_AUD_N];
 static u32 sAudCount; /* muestras del tramo (se guardan las ultimas SDLOG_AUD_N) */
 static u64 sAudLastTk;
 static u32 sAudLastFrames, sAudLastStarved, sAudLastSilent, sAudLastCpu, sAudLastShort, sAudLastOpen, sAudLastFailed;
+/* "fs_frame" (v20): los frames con fs + abrir > 50 ms; se quedan los SDLOG_FSF_N peores del tramo. */
+#define SDLOG_FSF_N 64
+#define SDLOG_FSF_TK (SYSCLOCK_ARM11 / 20)
+typedef struct {
+    u32 frame;
+    NtrFsDiagFrame d;
+} SdFsFrame;
+static SdFsFrame sFsf[SDLOG_FSF_N];
+static u32 sFsfCount, sFsfSeen; /* guardados; todos los del tramo */
 static char sSpikeBuf[SDLOG_SPIKEBUF];
 static u32 sSpikeLen, sSpikeCount;
 #ifdef SDLOG_ROWS
@@ -417,6 +431,90 @@ static void SdLogGpu(FILE *f)
     }
 }
 
+static double SdTkMs(u64 tk)
+{
+    return (double)tk * 1000.0 / (double)SYSCLOCK_ARM11;
+}
+
+static void SdFsfKeep(u32 frame, const NtrFsDiagFrame *d)
+{
+    sFsfSeen++;
+    u32 k = sFsfCount;
+    if (k == SDLOG_FSF_N) { /* lleno: sustituye al menor, si este es mayor */
+        k = 0;
+        for (u32 j = 1; j < SDLOG_FSF_N; j++) {
+            if (sFsf[j].d.readTk + sFsf[j].d.openTk < sFsf[k].d.readTk + sFsf[k].d.openTk) {
+                k = j;
+            }
+        }
+        if (d->readTk + d->openTk <= sFsf[k].d.readTk + sFsf[k].d.openTk) {
+            return;
+        }
+    } else {
+        sFsfCount++;
+    }
+    sFsf[k].frame = frame;
+    sFsf[k].d = *d;
+}
+
+static void SdLogFsFrames(FILE *f, char *line, size_t size)
+{
+    int l = snprintf(line, size, "# fs_frames (fs + abrir > 50 ms; se guardan los %d peores del tramo, en orden de frame): n=%lu guardados=%lu\n",
+        SDLOG_FSF_N, (unsigned long)sFsfSeen, (unsigned long)sFsfCount);
+    fwrite(line, 1, (size_t)l, f);
+    u8 order[SDLOG_FSF_N];
+    for (u32 k = 0; k < sFsfCount; k++) {
+        u32 j = k;
+        for (; j > 0 && sFsf[order[j - 1]].frame > sFsf[k].frame; j--) {
+            order[j] = order[j - 1];
+        }
+        order[j] = (u8)k;
+    }
+    for (u32 o = 0; o < sFsfCount; o++) {
+        const SdFsFrame *r = &sFsf[order[o]];
+        const NtrFsDiagFrame *d = &r->d;
+        u64 rest = d->readTk - d->lockTk - d->seekTk - d->freadTk;
+        if (d->seekTk + d->freadTk + d->lockTk > d->readTk) {
+            rest = 0;
+        }
+        l = snprintf(line, size,
+            "fs_frame f=%lu fs_ms=%.2f abrir_ms=%.2f | lecturas=%lu pedido=%lu devuelto=%lu leido_SD=%lu peticiones_SD=%lu"
+            " | cache: aciertos=%lu fallos=%lu directas=%lu | seek_ms=%.2f fread_ms=%.2f espera_cerrojo_ms=%.2f resto_ms=%.2f"
+            " | aperturas=%lu nuevas=%lu archivos=%lu%s\n",
+            (unsigned long)r->frame, SdTkMs(d->readTk), SdTkMs(d->openTk), (unsigned long)d->reads, (unsigned long)d->bytesAsked,
+            (unsigned long)d->bytesGot, (unsigned long)d->bytesSd, (unsigned long)d->sdReads, (unsigned long)d->hits,
+            (unsigned long)d->misses, (unsigned long)d->direct, SdTkMs(d->seekTk), SdTkMs(d->freadTk), SdTkMs(d->lockTk),
+            SdTkMs(rest), (unsigned long)d->opens, (unsigned long)d->opensSd, (unsigned long)d->nFiles,
+            d->other.reads > 0 ? "+otros" : "");
+        if (l > 0 && l < (int)size) {
+            fwrite(line, 1, (size_t)l, f);
+        }
+        /* Los 8 archivos que mas tardaron. */
+        NtrFsDiagFile fl[NTR_FSD_FILES + 1];
+        u32 nf = d->nFiles;
+        memcpy(fl, d->file, nf * sizeof(fl[0]));
+        if (d->other.reads > 0) {
+            fl[nf++] = d->other;
+        }
+        for (u32 a = 0; a < nf && a < 8; a++) {
+            u32 best = a;
+            for (u32 b = a + 1; b < nf; b++) {
+                if (fl[b].ticks > fl[best].ticks) {
+                    best = b;
+                }
+            }
+            NtrFsDiagFile t = fl[a];
+            fl[a] = fl[best];
+            fl[best] = t;
+            l = snprintf(line, size, "  fs_arch %s lecturas=%lu pedido=%lu leido_SD=%lu ms=%.2f\n", NtrFS_DiagPath(fl[a].entry),
+                (unsigned long)fl[a].reads, (unsigned long)fl[a].bytesAsked, (unsigned long)fl[a].bytesSd, SdTkMs(fl[a].ticks));
+            if (l > 0 && l < (int)size) {
+                fwrite(line, 1, (size_t)l, f);
+            }
+        }
+    }
+}
+
 static void SdLogFlush(int summary)
 {
     FILE *f = fopen(SDLOG_PATH, "ab");
@@ -424,7 +522,7 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v19 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+        const char *h = "# frames.txt v20 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
                         "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n"
                         "# geo_cnt = contadores de geometria (ntr_gecnt.h); geo_t_ms solo con -DNTR_GE_PROFILE.\n";
         fwrite(h, 1, strlen(h), f);
@@ -509,13 +607,15 @@ static void SdLogFlush(int summary)
             (unsigned long)gNtrFsPrefetchStop, (unsigned long)gNtrFsPrefetchCount, (unsigned long)gNtrFsPrefetchWhy);
         fwrite(line, 1, (size_t)l, f);
         for (u32 k = 0; k < gNtrFsSlowCount && k < 24; k++) {
-            l = snprintf(line, sizeof(line), "fs_lenta %s pos=%lu pedido=%lu leido_SD=%lu espera=%lu.%lu ms lectura=%lu.%lu ms\n", gNtrFsSlowPath[k],
+            l = snprintf(line, sizeof(line), "fs_lenta f=%lu %s pos=%lu pedido=%lu leido_SD=%lu espera=%lu.%lu ms lectura=%lu.%lu ms\n",
+                (unsigned long)gNtrFsSlowFrame[k], gNtrFsSlowPath[k],
                 (unsigned long)gNtrFsSlowVal[k][0], (unsigned long)gNtrFsSlowVal[k][1], (unsigned long)gNtrFsSlowVal[k][2],
                 (unsigned long)(gNtrFsSlowVal[k][3] / 10), (unsigned long)(gNtrFsSlowVal[k][3] % 10),
                 (unsigned long)(gNtrFsSlowVal[k][4] / 10), (unsigned long)(gNtrFsSlowVal[k][4] % 10));
             fwrite(line, 1, (size_t)l, f);
         }
         gNtrFsSlowCount = 0;
+        SdLogFsFrames(f, line, sizeof(line));
     }
 #ifdef SDLOG_ROWS
     if (sRowLen > 0) {
@@ -540,6 +640,7 @@ static void SdLogFlush(int summary)
     sVbRaised0 = gNtrVBlankRaised;
     sVbSkips0 = gNtrVBlankSkips;
     sAudCount = 0;
+    sFsfCount = sFsfSeen = 0;
     memset(gPortExtCnt, 0, sizeof(gPortExtCnt));
     memset(gPortEdgeCnt, 0, sizeof(gPortEdgeCnt));
     memset(gPortGpuStats, 0, sizeof(gPortGpuStats));
@@ -572,6 +673,14 @@ static void SdLogAdd(u32 i)
     sFramesSeen++;
     sSegFrames++;
     SdAudSample1();
+    {
+        static NtrFsDiagFrame fd;
+        NtrFS_DiagTake(&fd);
+        if (fd.readTk + fd.openTk > SDLOG_FSF_TK) {
+            SdFsfKeep(n, &fd);
+        }
+        gNtrFsFrameNo = n + 1; /* las lecturas que vienen son del frame siguiente */
+    }
     sMemUsedMaxKB = gPortPerf.heapUsedKB > sMemUsedMaxKB ? gPortPerf.heapUsedKB : sMemUsedMaxKB;
     if (gPortPerf.linearFreeKB != 0 && gPortPerf.linearFreeKB < sMemLinearMinKB) {
         sMemLinearMinKB = gPortPerf.linearFreeKB;
