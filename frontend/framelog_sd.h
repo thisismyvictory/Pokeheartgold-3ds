@@ -16,7 +16,8 @@
  *  - v17: "# vblank" (salto_vblank: pasos de logica, VBlank lanzados sin presentar, esperas saltadas).
  *  - v18: "# audio": una linea por segundo del tramo (las ultimas SDLOG_AUD_N) con la salida de AudioMain
  *    (muestras, veces y ms sin nada que tocar, CPU), lecturas cortas, arranques fallidos y el estado de sonido
- *    del juego (gSoundState, fades, BGM, reproductores, mapa).
+ *    del juego (gSoundState, fades, BGM, reproductores, mapa). v18b: el handle 5 (ambiente de soundplate) y el db
+ *    del campo con el fader en 128 y 96 (y 128 sin el limite de patches/nitrosystem/player.c.patch).
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
@@ -324,8 +325,9 @@ static void SdLogAudio(FILE *f, char *line, size_t size)
         "# audio (tramo, 1 por segundo; %lu muestras, se escriben las ultimas %lu; modo=%lu; NDSP espera ~%.0f muestras/s): "
         "t_s f dt_ms | muestras (%% de lo esperado) seco=veces silencio_ms hueco_max_ms cpu_audio_ms | lect_cortas "
         "abrir_mal arranques_mal (ult_seq) | estado fade tras_fade bgm cola campo_seq desact pausa_campo pausa_bgm espera_fanf "
-        "mapa | por reproductor (campo, bgm, me): n=sonando seq st=0 parado/1 sonando/2 saliendo pausa db=volumen*10 "
-        "(0 lleno, <=-723 mudo) fader=destino/frames_que_faltan\n",
+        "mapa | por reproductor (campo, bgm, me, amb = handle 5, sonido ambiente de soundplate): n=sonando seq st=0 parado/1 sonando/2 saliendo pausa db=volumen*10 "
+        "(0 lleno, <=-723 mudo) fader=destino/frames_que_faltan | campo_db@128/@96 = el db del campo con el fader en 128 o 96 "
+        "(con el limite a 127; 128_sin_limite = lo que daba antes del arreglo)\n",
         (unsigned long)sAudCount, (unsigned long)n, (unsigned long)gPortPerf.soundMode, NTR_SOUND_RATE);
     fwrite(line, 1, (size_t)at, f);
     for (u32 k = sAudCount - n; k != sAudCount; k++) {
@@ -347,6 +349,9 @@ static void SdLogAudio(FILE *f, char *line, size_t size)
         at += SdAudPlayer(line, size, at, "campo", &d->field);
         at += SdAudPlayer(line, size, at, "bgm", &d->bgm);
         at += SdAudPlayer(line, size, at, "me", &d->me);
+        at += SdAudPlayer(line, size, at, "amb", &d->amb);
+        at += SdFmt(line, size, at, " | campo_db@128=%ld campo_db@96=%ld campo_db@128_sin_limite=%ld", (long)d->fieldDb128,
+            (long)d->fieldDb96, (long)d->fieldDb128Raw);
         line[at++] = '\n';
         fwrite(line, 1, (size_t)at, f);
     }

@@ -11,7 +11,7 @@
  }
  
  BOOL GF_SndWorkMicCounterFull(void) {
-@@ -521,3 +525,54 @@
+@@ -521,3 +525,69 @@
      work = GetSoundDataPointer();
      return work->gbSoundsVolume;
  }
@@ -31,9 +31,13 @@
 +    gPortSndStartFailedSeq = seqNo;
 +}
 +
++// playerNo < 0: el del reproductor que tenga el handle (el ambiente va en el reproductor de su secuencia).
 +static void Port_SndPlayerDiagRead(PortSndPlayerDiag *d, int playerNo, enum SoundHandleNo handleNo) {
 +    NNSSndSeqPlayer *p = GF_GetSoundHandle(handleNo)->player;
-+    d->playing = GF_SndPlayerCountPlayingSeqByPlayerNo(playerNo);
++    if (playerNo < 0) {
++        playerNo = p != NULL ? p->playerNo : -1;
++    }
++    d->playing = playerNo >= 0 ? GF_SndPlayerCountPlayingSeqByPlayerNo(playerNo) : 0;
 +    if (p == NULL) {
 +        d->seqNo = -1;
 +        d->status = d->paused = d->volDb = d->faderTarget = d->faderLeft = 0;
@@ -64,5 +68,16 @@
 +    Port_SndPlayerDiagRead(&d->field, PLAYER_FIELD, SND_HANDLE_FIELD);
 +    Port_SndPlayerDiagRead(&d->bgm, PLAYER_BGM, SND_HANDLE_BGM);
 +    Port_SndPlayerDiagRead(&d->me, PLAYER_ME, SND_HANDLE_ME);
++    Port_SndPlayerDiagRead(&d->amb, -1, SND_HANDLE_SE_3);
++    d->fieldDb128 = d->fieldDb96 = d->fieldDb128Raw = 0;
++    NNSSndSeqPlayer *p = GF_GetSoundHandle(SND_HANDLE_FIELD)->player;
++    if (p != NULL && p->player != NULL) {
++        // Como NNSi_SndPlayerMain (player.c), con el limite del parche para 128.
++        int base = SND_CalcDecibel(p->initVolume) + SND_CalcDecibel(p->extVolume) + SND_CalcDecibel(p->player->volume);
++        const s16 *volatile table = SNDi_DecibelTable; // volatile: que el compilador no razone sobre el indice 128
++        d->fieldDb128 = base + SND_CalcDecibel(127);
++        d->fieldDb96 = base + SND_CalcDecibel(96);
++        d->fieldDb128Raw = base + table[128];
++    }
 +}
 +#endif

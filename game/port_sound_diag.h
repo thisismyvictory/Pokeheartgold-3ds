@@ -24,6 +24,12 @@ typedef struct PortSoundDiag {
     uint32_t bgmDisabled, fieldPaused, bgmPaused, fanfareWait;
     int32_t mapId; /* -1 sin partida cargada */
     PortSndPlayerDiag field, bgm, me;
+    /* El db que el reproductor de campo daria con el fader en 128 y en 96 (lo demas como ahora), y con 128 sin
+     * el limite de patches/nitrosystem/player.c.patch (la entrada 128 de SNDi_DecibelTable, leida tal cual).
+     * Solo si hay reproductor de campo (field.seqNo != -1). */
+    int32_t fieldDb128, fieldDb96, fieldDb128Raw;
+    /* Handle 5 (SND_HANDLE_SE_3): el sonido ambiente de los soundplates (field_control.c). */
+    PortSndPlayerDiag amb;
 } PortSoundDiag;
 
 void Port_SoundDiagRead(PortSoundDiag *d);
