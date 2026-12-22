@@ -1,0 +1,23 @@
+--- a/player.c
++++ b/player.c
+@@ -664,12 +664,19 @@
+ 
+         NNSi_SndFaderUpdate(&seqPlayer->fader);
+ 
++        /* Port: HeartGold mueve el fader de campo a 128 (fuera de un soundplate, tras Vuelo, sonidos GB), una
++         * entrada mas alla de SNDi_DecibelTable (0..127). En la DS ahi sigue sVolumeTable, que empieza por 0:
++         * 128 suena como 127. En el port sigue otra tabla (+256, +25,6 dB); se limita a 127, que tambien es 0. */
++        {
++            int faderScale = NNSi_SndFaderGet(&seqPlayer->fader) >> FADER_SHIFT;
++            if (faderScale > SND_CALC_DECIBEL_SCALE_MAX) faderScale = SND_CALC_DECIBEL_SCALE_MAX;
+         fader
+             = SND_CalcDecibel(seqPlayer->initVolume)
+               + SND_CalcDecibel(seqPlayer->extVolume)
+               + SND_CalcDecibel(seqPlayer->player->volume)
+-              + SND_CalcDecibel(NNSi_SndFaderGet(&seqPlayer->fader) >> FADER_SHIFT)
++              + SND_CalcDecibel(faderScale)
+             ;
++        }
+         if (fader < -32768) fader = -32768;
+         else if (fader > 32767) fader = 32767;
+ 
