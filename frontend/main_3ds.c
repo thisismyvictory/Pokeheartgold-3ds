@@ -226,7 +226,13 @@ static void FinishScreens(void)
 /* NDSP plays a ring of buffers; the audio thread refills each as it finishes
  * (NDSP calls back every DSP frame, about 5 ms): AUDIO_CHUNK frames each,
  * about 31 ms queued in all. */
-#define AUDIO_BUFS 4
+/* Candidato (a), sin activar: make EXTRA_CFLAGS=-DPORT_AUDIO_BUFS=8 dobla lo encolado (~63 ms): aguanta
+ * apagones de AudioMain el doble de largos, a cambio del doble de latencia de los efectos y 16 KB mas de
+ * memoria lineal. */
+#ifndef PORT_AUDIO_BUFS
+#define PORT_AUDIO_BUFS 4
+#endif
+#define AUDIO_BUFS PORT_AUDIO_BUFS
 #define AUDIO_CHUNK 256
 #define AUDIO_BUF_FRAMES 1024 /* room for a whole frame's sound (test runs) */
 
@@ -342,6 +348,13 @@ static void RenderFrameSound(void)
     gPortPerf.soundFrames += n;
 }
 
+/* Candidato (b), sin activar: make EXTRA_CFLAGS=-DPORT_APP_CPU_LIMIT=70 (u 80) da a la aplicacion mas del
+ * nucleo 1 de la Old 3DS, que AudioMain comparte con el trabajador 3D; el resto es del sistema (HOME, red,
+ * notificaciones), que va mas lento. */
+#ifndef PORT_APP_CPU_LIMIT
+#define PORT_APP_CPU_LIMIT 60
+#endif
+
 static void StartSound(bool threaded)
 {
     sAudioOn = R_SUCCEEDED(ndspInit());
@@ -376,7 +389,7 @@ static void StartSound(bool threaded)
         s32 prio = 0x30;
         svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
         if (!isNew3DS) {
-            APT_SetAppCpuTimeLimit(60); /* percent of core 1 the application may use */
+            APT_SetAppCpuTimeLimit(PORT_APP_CPU_LIMIT); /* percent of core 1 the application may use */
         }
         sAudioThread = threadCreate(AudioMain, NULL, 32 * 1024, prio - 1, isNew3DS ? 2 : 1, false);
         if (sAudioThread == NULL) {
