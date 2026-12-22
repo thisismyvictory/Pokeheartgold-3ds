@@ -177,6 +177,8 @@ void NtrFS_SetRoot(const char *root);
  * port's file reads and writes go in pieces. */
 #define NTR_FILE_PIECE 0x2000
 size_t Ntr_ReadPieces(void *dst, size_t len, FILE *f);
+/* fs_directo (settings.txt): las lecturas del juego a la SD sin trocear (ntr_sys.c). */
+void NtrFS_SetDirect(int on);
 size_t Ntr_WritePieces(const void *src, size_t len, FILE *f);
 
 /* Everything is linked statically, so overlays have no identity. */

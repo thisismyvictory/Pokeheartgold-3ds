@@ -12,6 +12,7 @@
 static const char *const sNames[PORT_SETTING_COUNT] = {
     "3d_edges",
     "salto_vblank",
+    "fs_directo",
 };
 
 static int sValues[PORT_SETTING_COUNT] = { [PORT_SETTING_VBLANK_SKIP] = 1 }; /* los que no estan en el fichero */

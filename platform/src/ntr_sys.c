@@ -593,9 +593,58 @@ static FsBlock *GetBlock(FsEntry *e, u32 index, FsBlock *hint)
     return victim;
 }
 
+/* fs_directo (settings.txt, 0 por defecto): las lecturas del juego van a la SD en una sola peticion por tramo
+ * (fread sin bufer: una FSFILE_Read) en vez de en trozos de NTR_FILE_PIECE. Con 0, todo como antes. */
+static int sFsDirect;
+
+void NtrFS_SetDirect(int on)
+{
+    sFsDirect = on != 0;
+}
+
+/* fs_directo: las piezas que faltan de [from, to) de un bloque, cada racha contigua en una sola lectura. Mismos
+ * bytes que FillBlock: a fin de archivo b->length ya acorta la ultima pieza, y si una lectura se queda corta el
+ * bloque no vale (el que llama lo descarta). */
+static BOOL FillBlockDirect(FsEntry *e, FsBlock *b, u32 from, u32 to)
+{
+    u32 p = from / FS_PIECE_SIZE;
+    while (p * FS_PIECE_SIZE < to) {
+        if (b->pieces & (1u << p)) {
+            FSD(sFsd.hits++;)
+            p++;
+            continue;
+        }
+        u32 q = p + 1; /* la racha de piezas que faltan: [p, q) */
+        while (q * FS_PIECE_SIZE < to && !(b->pieces & (1u << q))) {
+            q++;
+        }
+        u32 at = p * FS_PIECE_SIZE;
+        u32 end = q * FS_PIECE_SIZE < b->length ? q * FS_PIECE_SIZE : b->length;
+        u32 length = end - at;
+        FSD(u64 ts0 = NtrHost_Ticks();)
+        fseek(e->f, (long)(b->index * FS_BLOCK_SIZE + at), SEEK_SET);
+        FSD(u64 ts1 = NtrHost_Ticks();)
+        size_t got = fread(b->data + at, 1, length, e->f);
+        FSD(sFsd.seekTk += ts1 - ts0; sFsd.freadTk += NtrHost_Ticks() - ts1; sFsd.sdReads++; sFsd.misses += q - p;)
+        gNtrFsHostReads++;
+        gNtrFsHostBytes += (u32)got;
+        if (got != length) {
+            NoteTrouble(&gNtrFsTrouble.shortReads, e->path);
+            return FALSE;
+        }
+        for (; p < q; p++) {
+            b->pieces |= 1u << p;
+        }
+    }
+    return TRUE;
+}
+
 /* Reads in the pieces of a block that bytes [from, to) of it lie in. */
 static BOOL FillBlock(FsEntry *e, FsBlock *b, u32 from, u32 to)
 {
+    if (sFsDirect) {
+        return FillBlockDirect(e, b, from, to);
+    }
     for (u32 p = from / FS_PIECE_SIZE; p * FS_PIECE_SIZE < to; p++) {
         if (b->pieces & (1u << p)) {
             FSD(sFsd.hits++;)
@@ -689,7 +738,7 @@ static s32 ReadFile(FSFile *file, void *dest, s32 size)
             FSD(u64 ts0 = NtrHost_Ticks();)
             fseek(e->f, (long)file->pos, SEEK_SET);
             FSD(u64 ts1 = NtrHost_Ticks();)
-            size_t got = Ntr_ReadPieces(out, n, e->f);
+            size_t got = sFsDirect ? fread(out, 1, n, e->f) : Ntr_ReadPieces(out, n, e->f);
             FSD(sFsd.seekTk += ts1 - ts0; sFsd.freadTk += NtrHost_Ticks() - ts1; sFsd.sdReads++; sFsd.direct++;)
 #ifdef NTR_DEBUG_HOOKS
             if (getenv("PORT_FSLOG")) {
