@@ -427,7 +427,7 @@ void NtrFS_SetCacheSize(u32 bytes)
  * until a big allocation of the game's failed. */
 static u8 *sBlockMemory;
 
-/* fs_directo (settings.txt, 0 por defecto): las lecturas del juego van a la SD en una sola peticion por tramo
+/* fs_directo (settings.txt, 1 por defecto): las lecturas del juego van a la SD en una sola peticion por tramo
  * (fread sin bufer: una FSFILE_Read) en vez de en trozos de NTR_FILE_PIECE (ReadFileDirect). Con 0, todo como antes. */
 #define FS_RUN_PIECES 32u /* lo mas que se lee de una vez hacia la cache: 256 KB */
 #define FS_BLOCK_PIECES (FS_BLOCK_SIZE / FS_PIECE_SIZE)

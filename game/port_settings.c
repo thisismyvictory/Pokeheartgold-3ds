@@ -17,7 +17,11 @@ static const char *const sNames[PORT_SETTING_COUNT] = {
     "fs_banco",
 };
 
-static int sValues[PORT_SETTING_COUNT] = { [PORT_SETTING_VBLANK_SKIP] = 1, [PORT_SETTING_FS_WINDOW] = 64 }; /* los que no estan en el fichero */
+static int sValues[PORT_SETTING_COUNT] = { /* los que no estan en el fichero */
+    [PORT_SETTING_VBLANK_SKIP] = 1,
+    [PORT_SETTING_FS_DIRECT] = 1,
+    [PORT_SETTING_FS_WINDOW] = 64,
+};
 static char sPath[256];
 
 void Port_SetSettingsFile(const char *path)
