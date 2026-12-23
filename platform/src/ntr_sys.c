@@ -915,9 +915,75 @@ u32 gNtrFsPrefetched; /* bytes the prefetcher read */
  * final, 2 se lleno el presupuesto de la cache, 3 no habia bloque libre); y el tamano de la cache. */
 u32 gNtrFsPrefetchStop, gNtrFsPrefetchCount, gNtrFsPrefetchWhy, gNtrFsCacheKB;
 
+#define FS_PREFETCH_PIECES 8u /* con fs_directo, lo que lee la precarga de una vez: 64 KB */
+
+/* La precarga de un archivo con fs_directo, en peticiones de hasta 64 KB alineadas. Lee sin el cerrojo, y lo suelta
+ * entre pieza y pieza al copiarlas: el juego espera como mucho a la peticion que este en marcha en la SD (~13 ms) y a
+ * una copia de 8 KB. Devuelve FALSE si la precarga ha terminado (gNtrFsPrefetchWhy). */
+static BOOL PrefetchFileDirect(int entry, FILE *f, u32 size, u32 budget, u8 *buf)
+{
+    u32 last = (size + FS_PIECE_SIZE - 1) / FS_PIECE_SIZE, p = 0;
+    while (p < last) {
+        u32 limit = (p / FS_PREFETCH_PIECES + 1) * FS_PREFETCH_PIECES;
+        limit = limit < last ? limit : last;
+        Lock();
+        while (p < limit && HavePiece(entry, p)) {
+            p++;
+        }
+        u32 q = p, used = (u32)sBlocksUsed, newIndex = ~0u;
+        while (q < limit && !HavePiece(entry, q)) { /* las que faltan seguidas, hasta donde llegue el presupuesto */
+            u32 index = q / FS_BLOCK_PIECES;
+            if (index != newIndex && FindBlock(entry, index) == NULL) {
+                if (used * FS_BLOCK_SIZE >= budget) {
+                    break;
+                }
+                used++;
+                newIndex = index;
+            }
+            q++;
+        }
+        Unlock();
+        if (p == limit) {
+            continue;
+        }
+        if (q == p) {
+            gNtrFsPrefetchWhy = 2;
+            return FALSE;
+        }
+        u32 at = p * FS_PIECE_SIZE, end = q * FS_PIECE_SIZE < size ? q * FS_PIECE_SIZE : size;
+        fseek(f, (long)at, SEEK_SET);
+        if (fread(buf, 1, end - at, f) != end - at) {
+            return TRUE; /* el archivo siguiente, como sin fs_directo */
+        }
+        for (u32 k = p; k < q; k++) {
+            u32 offset = k * FS_PIECE_SIZE;
+            u32 length = size - offset < FS_PIECE_SIZE ? size - offset : FS_PIECE_SIZE;
+            u32 bit = 1u << (k % FS_BLOCK_PIECES);
+            Lock();
+            FsBlock *b = FindBlock(entry, k / FS_BLOCK_PIECES);
+            if (b == NULL) {
+                b = FreeBlock(entry, k / FS_BLOCK_PIECES);
+            }
+            if (b != NULL && !(b->pieces & bit)) { /* el juego pudo leerla mientras tanto */
+                memcpy(b->data + offset % FS_BLOCK_SIZE, buf + (offset - at), length);
+                b->pieces |= bit;
+                gNtrFsPrefetched += length;
+            }
+            Unlock();
+            if (b == NULL) {
+                gNtrFsPrefetchWhy = 3;
+                return FALSE;
+            }
+        }
+        p = q;
+    }
+    return TRUE;
+}
+
 void NtrFS_Prefetch(const char *const *paths, int count, u32 budget)
 {
     static u8 piece[FS_PIECE_SIZE];
+    u8 *big = sFsDirect ? malloc(FS_PREFETCH_PIECES * FS_PIECE_SIZE) : NULL; /* sin memoria: de 8 en 8 KB */
     Lock();
     InitCache();
     gNtrFsCacheKB = (u32)sNumBlocks * FS_BLOCK_SIZE / 1024;
@@ -939,6 +1005,15 @@ void NtrFS_Prefetch(const char *const *paths, int count, u32 budget)
             continue;
         }
         setvbuf(f, NULL, _IONBF, 0);
+        if (big != NULL) {
+            BOOL more = PrefetchFileDirect(entry, f, size, budget, big);
+            fclose(f);
+            if (!more) {
+                free(big);
+                return;
+            }
+            continue;
+        }
         for (u32 at = 0; at < size; at += FS_PIECE_SIZE) {
             u32 index = at / FS_BLOCK_SIZE, bit = 1u << ((at % FS_BLOCK_SIZE) / FS_PIECE_SIZE);
             Lock();
@@ -978,6 +1053,7 @@ void NtrFS_Prefetch(const char *const *paths, int count, u32 budget)
         }
         fclose(f);
     }
+    free(big);
     gNtrFsPrefetchStop = (u32)count;
     gNtrFsPrefetchWhy = 1;
 }
