@@ -375,11 +375,33 @@ void NtrFS_SetCacheSize(u32 bytes)
  * until a big allocation of the game's failed. */
 static u8 *sBlockMemory;
 
+/* fs_directo (settings.txt, 0 por defecto): las lecturas del juego van a la SD en una sola peticion por tramo
+ * (fread sin bufer: una FSFILE_Read) en vez de en trozos de NTR_FILE_PIECE (ReadFileDirect). Con 0, todo como antes. */
+#define FS_RUN_PIECES 32u /* lo mas que se lee de una vez hacia la cache: 256 KB */
+#define FS_BLOCK_PIECES (FS_BLOCK_SIZE / FS_PIECE_SIZE)
+static int sFsDirect;
+static u8 *sStage; /* donde cae cada peticion, que luego se reparte entre sus bloques; solo con fs_directo */
+
+void NtrFS_SetDirect(int on)
+{
+    sFsDirect = on != 0;
+}
+
+/* FALSE si no hay memoria para sStage: entonces se lee como con fs_directo=0. */
+static BOOL DirectReady(void)
+{
+    if (sFsDirect && sStage == NULL && (sStage = malloc(FS_RUN_PIECES * FS_PIECE_SIZE)) == NULL) {
+        sFsDirect = 0;
+    }
+    return sFsDirect;
+}
+
 static void InitCache(void)
 {
     if (sBlocks != NULL) {
         return;
     }
+    DirectReady(); /* al principio, como sBlockMemory, para no partir el heap */
     sNumBlocks = (int)(sCacheBytes / FS_BLOCK_SIZE);
     sNumBlocks = sNumBlocks < 4 ? 4 : sNumBlocks;
     while ((sBlockMemory = malloc((size_t)sNumBlocks * FS_BLOCK_SIZE)) == NULL && sNumBlocks > 4) {
@@ -593,58 +615,9 @@ static FsBlock *GetBlock(FsEntry *e, u32 index, FsBlock *hint)
     return victim;
 }
 
-/* fs_directo (settings.txt, 0 por defecto): las lecturas del juego van a la SD en una sola peticion por tramo
- * (fread sin bufer: una FSFILE_Read) en vez de en trozos de NTR_FILE_PIECE. Con 0, todo como antes. */
-static int sFsDirect;
-
-void NtrFS_SetDirect(int on)
-{
-    sFsDirect = on != 0;
-}
-
-/* fs_directo: las piezas que faltan de [from, to) de un bloque, cada racha contigua en una sola lectura. Mismos
- * bytes que FillBlock: a fin de archivo b->length ya acorta la ultima pieza, y si una lectura se queda corta el
- * bloque no vale (el que llama lo descarta). */
-static BOOL FillBlockDirect(FsEntry *e, FsBlock *b, u32 from, u32 to)
-{
-    u32 p = from / FS_PIECE_SIZE;
-    while (p * FS_PIECE_SIZE < to) {
-        if (b->pieces & (1u << p)) {
-            FSD(sFsd.hits++;)
-            p++;
-            continue;
-        }
-        u32 q = p + 1; /* la racha de piezas que faltan: [p, q) */
-        while (q * FS_PIECE_SIZE < to && !(b->pieces & (1u << q))) {
-            q++;
-        }
-        u32 at = p * FS_PIECE_SIZE;
-        u32 end = q * FS_PIECE_SIZE < b->length ? q * FS_PIECE_SIZE : b->length;
-        u32 length = end - at;
-        FSD(u64 ts0 = NtrHost_Ticks();)
-        fseek(e->f, (long)(b->index * FS_BLOCK_SIZE + at), SEEK_SET);
-        FSD(u64 ts1 = NtrHost_Ticks();)
-        size_t got = fread(b->data + at, 1, length, e->f);
-        FSD(sFsd.seekTk += ts1 - ts0; sFsd.freadTk += NtrHost_Ticks() - ts1; sFsd.sdReads++; sFsd.misses += q - p;)
-        gNtrFsHostReads++;
-        gNtrFsHostBytes += (u32)got;
-        if (got != length) {
-            NoteTrouble(&gNtrFsTrouble.shortReads, e->path);
-            return FALSE;
-        }
-        for (; p < q; p++) {
-            b->pieces |= 1u << p;
-        }
-    }
-    return TRUE;
-}
-
 /* Reads in the pieces of a block that bytes [from, to) of it lie in. */
 static BOOL FillBlock(FsEntry *e, FsBlock *b, u32 from, u32 to)
 {
-    if (sFsDirect) {
-        return FillBlockDirect(e, b, from, to);
-    }
     for (u32 p = from / FS_PIECE_SIZE; p * FS_PIECE_SIZE < to; p++) {
         if (b->pieces & (1u << p)) {
             FSD(sFsd.hits++;)
@@ -711,6 +684,125 @@ s32 FS_ReadFile(FSFile *file, void *dest, s32 size)
     return n;
 }
 
+/* fs_directo --- */
+
+static BOOL HavePiece(int entry, u32 p)
+{
+    const FsBlock *b = FindBlock(entry, p / FS_BLOCK_PIECES);
+    return b != NULL && (b->pieces & (1u << (p % FS_BLOCK_PIECES)));
+}
+
+/* Lee las piezas [lo, hi) del archivo en sStage, en una peticion; devuelve cuantas llegaron enteras. */
+static u32 ReadStage(FsEntry *e, u32 lo, u32 hi)
+{
+    u32 at = lo * FS_PIECE_SIZE;
+    u32 end = hi * FS_PIECE_SIZE < e->size ? hi * FS_PIECE_SIZE : e->size;
+    FSD(u64 ts0 = NtrHost_Ticks();)
+    fseek(e->f, (long)at, SEEK_SET);
+    FSD(u64 ts1 = NtrHost_Ticks();)
+    size_t got = fread(sStage, 1, end - at, e->f);
+    FSD(sFsd.seekTk += ts1 - ts0; sFsd.freadTk += NtrHost_Ticks() - ts1; sFsd.sdReads++;)
+    gNtrFsHostReads++;
+    gNtrFsHostBytes += (u32)got;
+    if (got != end - at) {
+        NoteTrouble(&gNtrFsTrouble.shortReads, e->path);
+        return (u32)got / FS_PIECE_SIZE;
+    }
+    return hi - lo;
+}
+
+/* La pieza p falta: la lee, con las que faltan seguidas hasta `need` (el final de lo que pide el juego), en una sola
+ * peticion aunque crucen bloques. Devuelve la primera pieza que ya no se leyo, o 0 si no se pudo leer p. */
+static u32 LoadRun(FsEntry *e, u32 p, u32 need)
+{
+    int entry = (int)(e - sFiles);
+    /* Con la mitad de la cache como mucho, ningun bloque de la racha puede expulsar a otro de la misma racha. */
+    u32 maxBlocks = (u32)sNumBlocks / 2;
+    u32 lo = p, hi = p + 1;
+#define FITS(l, h) ((h) - (l) <= FS_RUN_PIECES && ((h) - 1) / FS_BLOCK_PIECES - (l) / FS_BLOCK_PIECES < maxBlocks)
+    while (hi < need && FITS(lo, hi + 1) && !HavePiece(entry, hi)) {
+        hi++;
+    }
+#undef FITS
+    hi = lo + ReadStage(e, lo, hi);
+    if (hi <= p) { /* se quedo corta antes de p: se intenta solo p */
+        lo = p;
+        hi = p + ReadStage(e, p, p + 1);
+        if (hi == p) {
+            return 0;
+        }
+    }
+    for (u32 i = lo / FS_BLOCK_PIECES; i <= (hi - 1) / FS_BLOCK_PIECES; i++) { /* los que ya estan, que no se vayan */
+        FsBlock *b = FindBlock(entry, i);
+        if (b != NULL) {
+            b->lastUse = ++sFsClock;
+        }
+    }
+    for (u32 q = lo; q < hi; q++) {
+        FsBlock *b = GetBlock(e, q / FS_BLOCK_PIECES, NULL);
+        if (b == NULL) {
+            return q > p ? q : 0;
+        }
+        u32 at = q * FS_PIECE_SIZE;
+        u32 length = e->size - at < FS_PIECE_SIZE ? e->size - at : FS_PIECE_SIZE;
+        memcpy(b->data + at % FS_BLOCK_SIZE, sStage + (q - lo) * FS_PIECE_SIZE, length);
+        b->pieces |= 1u << (q % FS_BLOCK_PIECES);
+    }
+    return hi;
+}
+
+/* ReadFile con fs_directo: `left` ya esta recortado al final del archivo. */
+static s32 ReadFileDirect(FSFile *file, FsEntry *e, u8 *out, u32 left)
+{
+    int entry = (int)(e - sFiles);
+    s32 done = 0;
+    FSD(u32 fresh = 0;) /* las piezas anteriores a esta ya se contaron como fallos */
+    while (left > 0) {
+        u32 pos = file->pos, n = 0;
+        /* Como en ReadFile: un tramo largo sin ningun bloque en la cache va directo al destino. */
+        while (n < left && FindBlock(entry, (pos + n) / FS_BLOCK_SIZE) == NULL) {
+            n += FS_BLOCK_SIZE - (pos + n) % FS_BLOCK_SIZE;
+        }
+        n = n < left ? n : left;
+        if (n >= FS_DIRECT_MIN) {
+            FSD(u64 ts0 = NtrHost_Ticks();)
+            fseek(e->f, (long)pos, SEEK_SET);
+            FSD(u64 ts1 = NtrHost_Ticks();)
+            size_t got = fread(out, 1, n, e->f);
+            FSD(sFsd.seekTk += ts1 - ts0; sFsd.freadTk += NtrHost_Ticks() - ts1; sFsd.sdReads++; sFsd.direct++;)
+            gNtrFsHostReads++;
+            gNtrFsHostBytes += (u32)got;
+            file->pos += (u32)got, out += got, done += (s32)got, left -= (u32)got;
+            if (got != n) {
+                NoteTrouble(&gNtrFsTrouble.shortReads, e->path);
+                break;
+            }
+            continue;
+        }
+        u32 p = pos / FS_PIECE_SIZE, bit = 1u << (p % FS_BLOCK_PIECES);
+        FsBlock *b = file->block;
+        if (b == NULL || b->entry != entry || b->index != p / FS_BLOCK_PIECES) {
+            b = FindBlock(entry, p / FS_BLOCK_PIECES);
+        }
+        if (b == NULL || !(b->pieces & bit)) {
+            u32 need = (pos + left - 1) / FS_PIECE_SIZE + 1;
+            u32 end = LoadRun(e, p, need);
+            if (end == 0) {
+                break;
+            }
+            FSD(fresh = end < need ? end : need; sFsd.misses += fresh - p;)
+            b = FindBlock(entry, p / FS_BLOCK_PIECES);
+        }
+        FSD(sFsd.hits += p >= fresh;)
+        b->lastUse = ++sFsClock;
+        file->block = b;
+        n = FS_PIECE_SIZE - pos % FS_PIECE_SIZE < left ? FS_PIECE_SIZE - pos % FS_PIECE_SIZE : left;
+        memcpy(out, b->data + pos % FS_BLOCK_SIZE, n);
+        file->pos += n, out += n, done += (s32)n, left -= n;
+    }
+    return done;
+}
+
 static s32 ReadFile(FSFile *file, void *dest, s32 size)
 {
     gNtrFsGameReads++;
@@ -720,6 +812,9 @@ static s32 ReadFile(FSFile *file, void *dest, s32 size)
     }
     u32 left = file->size - file->pos < (u32)size ? file->size - file->pos : (u32)size;
     u8 *out = dest;
+    if (sFsDirect && DirectReady()) {
+        return ReadFileDirect(file, e, out, left);
+    }
     s32 done = 0;
     while (left > 0) {
         u32 index = file->pos / FS_BLOCK_SIZE, at = file->pos % FS_BLOCK_SIZE;
@@ -738,7 +833,7 @@ static s32 ReadFile(FSFile *file, void *dest, s32 size)
             FSD(u64 ts0 = NtrHost_Ticks();)
             fseek(e->f, (long)file->pos, SEEK_SET);
             FSD(u64 ts1 = NtrHost_Ticks();)
-            size_t got = sFsDirect ? fread(out, 1, n, e->f) : Ntr_ReadPieces(out, n, e->f);
+            size_t got = Ntr_ReadPieces(out, n, e->f);
             FSD(sFsd.seekTk += ts1 - ts0; sFsd.freadTk += NtrHost_Ticks() - ts1; sFsd.sdReads++; sFsd.direct++;)
 #ifdef NTR_DEBUG_HOOKS
             if (getenv("PORT_FSLOG")) {
