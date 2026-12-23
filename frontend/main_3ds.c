@@ -1393,6 +1393,7 @@ int main(void)
     }
     Ntr_SetVBlankSkip(Port_GetSetting(PORT_SETTING_VBLANK_SKIP) != 0);
     NtrFS_SetDirect(Port_GetSetting(PORT_SETTING_FS_DIRECT));
+    NtrFS_SetWindow(Port_GetSetting(PORT_SETTING_FS_WINDOW));
     NtrFS_SetRoot("romfs:");
     if (sTestScript && InputScript_FsBench()) {
         RunFsBench();

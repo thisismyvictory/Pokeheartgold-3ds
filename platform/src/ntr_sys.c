@@ -380,11 +380,19 @@ static u8 *sBlockMemory;
 #define FS_RUN_PIECES 32u /* lo mas que se lee de una vez hacia la cache: 256 KB */
 #define FS_BLOCK_PIECES (FS_BLOCK_SIZE / FS_PIECE_SIZE)
 static int sFsDirect;
+#define FS_SMALL_FILE (FS_RUN_PIECES * FS_PIECE_SIZE) /* los archivos de hasta este tamano se leen enteros */
+static u32 sWindowPieces = 8; /* fs_ventana: 64 KB */
 static u8 *sStage; /* donde cae cada peticion, que luego se reparte entre sus bloques; solo con fs_directo */
 
 void NtrFS_SetDirect(int on)
 {
     sFsDirect = on != 0;
+}
+
+void NtrFS_SetWindow(int kb)
+{
+    kb = kb == 8 || kb == 32 || kb == 128 ? kb : 64;
+    sWindowPieces = (u32)kb * 1024 / FS_PIECE_SIZE;
 }
 
 /* FALSE si no hay memoria para sStage: entonces se lee como con fs_directo=0. */
@@ -712,7 +720,9 @@ static u32 ReadStage(FsEntry *e, u32 lo, u32 hi)
 }
 
 /* La pieza p falta: la lee, con las que faltan seguidas hasta `need` (el final de lo que pide el juego), en una sola
- * peticion aunque crucen bloques. Devuelve la primera pieza que ya no se leyo, o 0 si no se pudo leer p. */
+ * peticion aunque crucen bloques; y por delante y por detras, las que falten seguidas hasta completar ventanas
+ * alineadas de fs_ventana KB, o el archivo entero si es pequeno. Nunca pasa por encima de una pieza ya cargada.
+ * Devuelve la primera pieza que ya no se leyo, o 0 si no se pudo leer p. */
 static u32 LoadRun(FsEntry *e, u32 p, u32 need)
 {
     int entry = (int)(e - sFiles);
@@ -722,6 +732,19 @@ static u32 LoadRun(FsEntry *e, u32 p, u32 need)
 #define FITS(l, h) ((h) - (l) <= FS_RUN_PIECES && ((h) - 1) / FS_BLOCK_PIECES - (l) / FS_BLOCK_PIECES < maxBlocks)
     while (hi < need && FITS(lo, hi + 1) && !HavePiece(entry, hi)) {
         hi++;
+    }
+    u32 last = (e->size + FS_PIECE_SIZE - 1) / FS_PIECE_SIZE;
+    u32 from = 0, to = last;
+    if (e->size > FS_SMALL_FILE) {
+        from = p / sWindowPieces * sWindowPieces;
+        to = ((need - 1) / sWindowPieces + 1) * sWindowPieces;
+        to = to < last ? to : last;
+    }
+    while (hi < to && FITS(lo, hi + 1) && !HavePiece(entry, hi)) {
+        hi++;
+    }
+    while (lo > from && FITS(lo - 1, hi) && !HavePiece(entry, lo - 1)) {
+        lo--;
     }
 #undef FITS
     hi = lo + ReadStage(e, lo, hi);
@@ -759,8 +782,9 @@ static s32 ReadFileDirect(FSFile *file, FsEntry *e, u8 *out, u32 left)
     FSD(u32 fresh = 0;) /* las piezas anteriores a esta ya se contaron como fallos */
     while (left > 0) {
         u32 pos = file->pos, n = 0;
-        /* Como en ReadFile: un tramo largo sin ningun bloque en la cache va directo al destino. */
-        while (n < left && FindBlock(entry, (pos + n) / FS_BLOCK_SIZE) == NULL) {
+        /* Como en ReadFile: un tramo largo sin ningun bloque en la cache va directo al destino (salvo en los archivos
+         * pequenos, que se quedan enteros en la cache). */
+        while (e->size > FS_SMALL_FILE && n < left && FindBlock(entry, (pos + n) / FS_BLOCK_SIZE) == NULL) {
             n += FS_BLOCK_SIZE - (pos + n) % FS_BLOCK_SIZE;
         }
         n = n < left ? n : left;

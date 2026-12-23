@@ -14,6 +14,8 @@ enum PortSetting {
                                  espera de VBlank, como en la DS (ntr_shim.h); 0: siempre las dos */
     PORT_SETTING_FS_DIRECT, /* "fs_directo": 0 (por defecto): lecturas de la ROM en trozos de 8 KB; 1: cada tramo en una
                                sola peticion a la SD (ntr_sys.c) */
+    PORT_SETTING_FS_WINDOW, /* "fs_ventana": con fs_directo=1, KB que se leen en un fallo de la cache: 8, 32, 64 (por
+                               defecto) o 128 */
     PORT_SETTING_COUNT,
 };
 

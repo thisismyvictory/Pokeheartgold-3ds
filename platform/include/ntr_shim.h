@@ -179,6 +179,8 @@ void NtrFS_SetRoot(const char *root);
 size_t Ntr_ReadPieces(void *dst, size_t len, FILE *f);
 /* fs_directo (settings.txt): las lecturas del juego a la SD sin trocear (ntr_sys.c). */
 void NtrFS_SetDirect(int on);
+/* fs_ventana (settings.txt): KB que lee de una vez un fallo de la cache con fs_directo: 8, 32, 64 o 128 (otro: 64). */
+void NtrFS_SetWindow(int kb);
 size_t Ntr_WritePieces(const void *src, size_t len, FILE *f);
 
 /* Everything is linked statically, so overlays have no identity. */
