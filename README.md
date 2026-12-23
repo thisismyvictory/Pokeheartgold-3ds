@@ -64,7 +64,7 @@ Antes, el port pedía los datos a la SD en trozos de 8 KB. Ahora une las lectura
 ### Velocidad del juego (`salto_vblank`)
 
 En el exterior, el juego pasó de un **85 %** aproximado de la velocidad original (calculado con los tiempos de frame) a un
-**98 %** (805 pasos de lógica en 27,4 s, sobre 30 por segundo). Como en la DS, cuando un paso de lógica es demasiado largo
+**95-98 %** (entre 28,4 y 29,4 pasos de lógica por segundo, de 30). Como en la DS, cuando un paso de lógica es demasiado largo
 el juego se salta una espera de VBlank.
 
 ### Volumen de la música de campo
