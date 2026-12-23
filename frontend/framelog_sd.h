@@ -1,4 +1,4 @@
-/* framelog_sd.h (v21) - registro compacto en sdmc:/3ds/pokehg/frames.txt
+/* framelog_sd.h (v22) - registro compacto en sdmc:/3ds/pokehg/frames.txt
  *
  * Se incluye desde frontend/main_3ds.c justo despues de la definicion de gPortFrameLog. Tiempos en ms.
  * Antes (v11) escribia una fila de CSV por cada frame lento: miles de lineas. Ahora acumula en memoria y
@@ -26,6 +26,9 @@
  *  - v21: "# banco_sd" (main_3ds.c, RunSdBench: al arrancar, con la precarga parada): MB/s y ms por peticion de
  *    cada metodo de lectura de la SD en 8, 64 y 256 KB; y "# fs_directo_prueba": fs_directo frente a los trozos de
  *    8 KB por FS_ReadFile, en la consola.
+ *  - v22: fs_directo y fs_ventana en la cabecera; "# fs_cache" (desde el arranque): expulsiones de la cache de la ROM y
+ *    bytes leidos por adelantado que no se han usado; en fs_frame, anticipados, expulsados y releidos. El banco de la
+ *    SD y fs_directo_prueba, solo con fs_banco=1 en settings.txt.
  *  - Con -DSDLOG_ROWS ademas vuelve la fila CSV por frame >25 ms (como la v11). */
 #ifndef FRAMELOG_SD_H
 #define FRAMELOG_SD_H
@@ -481,7 +484,7 @@ static void SdLogSdBench(FILE *f, char *line, size_t size)
 {
     const PortSdBench *b = &gPortSdBench;
     if (!b->done) {
-        fputs("# banco_sd: no medido\n", f);
+        fputs("# banco_sd: no medido (fs_banco=1 en settings.txt para medirlo al arrancar)\n", f);
         return;
     }
     int l = snprintf(line, size, "# banco_sd (al arrancar, precarga parada; >= 512 KB por prueba, cada una en otra zona): romfs:/a/0/6/5 st_blksize=%ld"
@@ -529,11 +532,12 @@ static void SdLogFsFrames(FILE *f, char *line, size_t size)
         }
         l = snprintf(line, size,
             "fs_frame f=%lu fs_ms=%.2f abrir_ms=%.2f | lecturas=%lu pedido=%lu devuelto=%lu leido_SD=%lu peticiones_SD=%lu"
-            " | cache: aciertos=%lu fallos=%lu directas=%lu | seek_ms=%.2f fread_ms=%.2f espera_cerrojo_ms=%.2f resto_ms=%.2f"
+            " | cache: aciertos=%lu fallos=%lu anticipados=%lu directas=%lu expulsados=%lu releidos=%lu | seek_ms=%.2f fread_ms=%.2f espera_cerrojo_ms=%.2f resto_ms=%.2f"
             " | aperturas=%lu nuevas=%lu archivos=%lu%s\n",
             (unsigned long)r->frame, SdTkMs(d->readTk), SdTkMs(d->openTk), (unsigned long)d->reads, (unsigned long)d->bytesAsked,
             (unsigned long)d->bytesGot, (unsigned long)d->bytesSd, (unsigned long)d->sdReads, (unsigned long)d->hits,
-            (unsigned long)d->misses, (unsigned long)d->direct, SdTkMs(d->seekTk), SdTkMs(d->freadTk), SdTkMs(d->lockTk),
+            (unsigned long)d->misses, (unsigned long)d->ahead, (unsigned long)d->direct, (unsigned long)d->evicted,
+            (unsigned long)d->reread, SdTkMs(d->seekTk), SdTkMs(d->freadTk), SdTkMs(d->lockTk),
             SdTkMs(rest), (unsigned long)d->opens, (unsigned long)d->opensSd, (unsigned long)d->nFiles,
             d->other.reads > 0 ? "+otros" : "");
         if (l > 0 && l < (int)size) {
@@ -565,6 +569,22 @@ static void SdLogFsFrames(FILE *f, char *line, size_t size)
     }
 }
 
+static void SdLogFsCache(FILE *f, char *line, size_t size)
+{
+    NtrFsDiagCache c;
+    NtrFS_DiagCacheGet(&c);
+    int l = snprintf(line, size,
+        "# fs_cache (desde el arranque; bloques de 16 KB): fs_directo=%lu fs_ventana=%lu KB bufer=%lu | expulsados=%lu"
+        " (por anticipar=%lu, ya usados=%lu) releidos=%lu (por anticipar=%lu)"
+        " | anticipado: leido=%lu KB usado=%lu KB sin_usar=%lu KB (expulsado=%lu KB, en cache=%lu KB)\n",
+        (unsigned long)c.direct, (unsigned long)c.windowKB, (unsigned long)c.stage, (unsigned long)c.evictions,
+        (unsigned long)c.evictAhead, (unsigned long)c.evictUsed, (unsigned long)c.refaults, (unsigned long)c.refaultsAhead,
+        (unsigned long)(c.aheadBytes / 1024), (unsigned long)(c.aheadUsed / 1024),
+        (unsigned long)((c.aheadBytes - c.aheadUsed) / 1024), (unsigned long)(c.aheadLost / 1024),
+        (unsigned long)((c.aheadBytes - c.aheadUsed - c.aheadLost) / 1024));
+    fwrite(line, 1, (size_t)l, f);
+}
+
 static void SdLogFlush(int summary)
 {
     FILE *f = fopen(SDLOG_PATH, "ab");
@@ -572,10 +592,14 @@ static void SdLogFlush(int summary)
         return;
     }
     if (!sSdLogStarted) {
-        const char *h = "# frames.txt v21 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
+        NtrFsDiagCache c;
+        NtrFS_DiagCacheGet(&c);
+        const char *h = "# frames.txt v22 (HG): '# resumen' = totales desde el arranque; '# tramo' = desde la pulsacion anterior.\n"
                         "# tiempos en ms; hist_* = ms:cuenta; pesados = frames con busy > 25 ms (medias por frame).\n"
                         "# geo_cnt = contadores de geometria (ntr_gecnt.h); geo_t_ms solo con -DNTR_GE_PROFILE.\n";
         fwrite(h, 1, strlen(h), f);
+        fprintf(f, "# ajustes: fs_directo=%lu fs_ventana=%lu KB fs_banco=%d\n", (unsigned long)c.direct, (unsigned long)c.windowKB,
+            Port_GetSetting(PORT_SETTING_FS_BENCH));
         sSdLogStarted = 1;
     }
     char line[1200];
@@ -665,6 +689,7 @@ static void SdLogFlush(int summary)
             fwrite(line, 1, (size_t)l, f);
         }
         gNtrFsSlowCount = 0;
+        SdLogFsCache(f, line, sizeof(line));
         SdLogFsFrames(f, line, sizeof(line));
         SdLogSdBench(f, line, sizeof(line));
     }

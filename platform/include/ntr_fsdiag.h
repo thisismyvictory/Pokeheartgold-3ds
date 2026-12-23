@@ -19,6 +19,8 @@ typedef struct {
     uint32_t bytesAsked, bytesGot, bytesSd; /* pedidos, devueltos al juego, leidos de la SD */
     uint32_t sdReads; /* peticiones a la SD: piezas de 8 KB y lecturas directas */
     uint32_t hits, misses, direct; /* piezas de 8 KB que ya estaban en la cache / que se leyeron; lecturas directas */
+    uint32_t ahead; /* piezas de 8 KB leidas por adelantado (fs_ventana, archivos enteros): no estan en misses */
+    uint32_t evicted, reread; /* bloques expulsados de la cache; bloques que hicieron falta despues de expulsarlos */
     uint32_t opens, opensSd; /* aperturas del juego; las que abren el archivo en la SD (la primera vez) */
     uint64_t readTk; /* todo FS_ReadFile (es lo que mide la columna "fs") */
     uint64_t lockTk; /* esperando el cerrojo de la cache (lo tiene la precarga) */
@@ -27,6 +29,17 @@ typedef struct {
     uint32_t nFiles;
     NtrFsDiagFile file[NTR_FSD_FILES], other;
 } NtrFsDiagFrame;
+
+/* La cache desde el arranque (frames.txt v22, "# fs_cache"). Un bloque son 16 KB. */
+typedef struct {
+    uint32_t direct, windowKB, stage; /* fs_directo y fs_ventana en uso; 1: hay bufer de 256 KB */
+    uint32_t evictions; /* bloques expulsados con datos */
+    uint32_t evictAhead; /* de ellos, para hacer sitio a un bloque que solo trae lectura anticipada */
+    uint32_t evictUsed; /* de ellos, los que el juego habia usado (el resto: precargados o anticipados sin usar) */
+    uint32_t refaults, refaultsAhead; /* bloques que hicieron falta tras expulsarlos; de ellos, los expulsados por evictAhead */
+    uint64_t aheadBytes, aheadUsed, aheadLost; /* leidos por adelantado; usados despues; expulsados sin usar */
+} NtrFsDiagCache;
+void NtrFS_DiagCacheGet(NtrFsDiagCache *out);
 
 void NtrFS_DiagTake(NtrFsDiagFrame *out); /* copia lo del frame en curso y lo pone a cero */
 const char *NtrFS_DiagPath(int entry);

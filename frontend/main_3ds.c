@@ -1082,7 +1082,9 @@ static void StartFiles(bool isNew3DS)
     sCacheBytes = (u32)(spare < (8 << 20) ? 8 << 20 : spare > cap ? cap : spare);
     NtrFS_SetCacheSize(sCacheBytes);
 #ifdef PORT_FRAMELOG
-    RunSdBench(); /* antes de la precarga, que aun no ha empezado */
+    if (Port_GetSetting(PORT_SETTING_FS_BENCH)) {
+        RunSdBench(); /* antes de la precarga, que aun no ha empezado */
+    }
 #endif
     if (gNtrDebugSkip & NTR_SKIP_PREFETCH) {
         return;

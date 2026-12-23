@@ -16,6 +16,8 @@ enum PortSetting {
                                sola peticion a la SD (ntr_sys.c) */
     PORT_SETTING_FS_WINDOW, /* "fs_ventana": con fs_directo=1, KB que se leen en un fallo de la cache: 8, 32, 64 (por
                                defecto) o 128 */
+    PORT_SETTING_FS_BENCH, /* "fs_banco": 1: al arrancar mide la SD y prueba fs_directo (solo en el build de diagnostico,
+                              10-15 s); 0 (por defecto): no */
     PORT_SETTING_COUNT,
 };
 

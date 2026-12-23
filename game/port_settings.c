@@ -14,6 +14,7 @@ static const char *const sNames[PORT_SETTING_COUNT] = {
     "salto_vblank",
     "fs_directo",
     "fs_ventana",
+    "fs_banco",
 };
 
 static int sValues[PORT_SETTING_COUNT] = { [PORT_SETTING_VBLANK_SKIP] = 1, [PORT_SETTING_FS_WINDOW] = 64 }; /* los que no estan en el fichero */

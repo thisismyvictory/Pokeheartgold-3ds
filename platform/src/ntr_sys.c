@@ -265,6 +265,10 @@ typedef struct FsBlock {
     u32 lastUse;
     u32 pieces; /* the pieces read in so far, a bit each */
     int next; /* the next block in its hash bucket, -1 at the end */
+#ifdef PORT_FRAMELOG
+    u32 ahead; /* las piezas leidas por adelantado que el juego aun no ha usado */
+    BOOL used; /* el juego ha leido algo de el */
+#endif
     u8 *data;
 } FsBlock;
 
@@ -336,6 +340,54 @@ void NtrFS_DiagTake(NtrFsDiagFrame *out)
 {
     *out = sFsd;
     memset(&sFsd, 0, sizeof(sFsd));
+}
+
+static NtrFsDiagCache sFsdCache;
+static BOOL sFsdAheadBlock; /* el bloque que se va a pedir a GetBlock solo trae lectura anticipada */
+static u32 sFsdGone[1024]; /* los ultimos bloques expulsados: archivo, bloque y si fue por lectura anticipada (bit 0) */
+
+static u32 FsdPieceBytes(const FsBlock *b, u32 bits)
+{
+    u32 bytes = 0;
+    for (u32 q = 0; q * FS_PIECE_SIZE < b->length; q++) {
+        if (bits & (1u << q)) {
+            bytes += b->length - q * FS_PIECE_SIZE < FS_PIECE_SIZE ? b->length - q * FS_PIECE_SIZE : FS_PIECE_SIZE;
+        }
+    }
+    return bytes;
+}
+
+/* GetBlock mete el bloque (entry, index) en el lugar de `victim` (que puede estar libre). */
+static void FsdNoteBlock(const FsBlock *victim, int entry, u32 index)
+{
+    u32 key = (u32)(entry + 1) << 20 | index << 1, *gone = &sFsdGone[(key * 0x9e3779b1u) >> 22];
+    if ((*gone & ~1u) == key) {
+        if (!sFsdAheadBlock) {
+            sFsd.reread++;
+            sFsdCache.refaults++;
+            sFsdCache.refaultsAhead += *gone & 1;
+        }
+        *gone = 0;
+    }
+    if (victim->entry >= 0) {
+        sFsd.evicted++;
+        sFsdCache.evictions++;
+        sFsdCache.evictAhead += sFsdAheadBlock != FALSE;
+        sFsdCache.evictUsed += victim->used != FALSE;
+        sFsdCache.aheadLost += FsdPieceBytes(victim, victim->ahead);
+        key = (u32)(victim->entry + 1) << 20 | victim->index << 1;
+        sFsdGone[(key * 0x9e3779b1u) >> 22] = key | (sFsdAheadBlock != FALSE);
+    }
+}
+
+/* El juego lee las piezas `bits` de un bloque. */
+static void FsdNoteUse(FsBlock *b, u32 bits)
+{
+    b->used = TRUE;
+    if (b->ahead & bits) {
+        sFsdCache.aheadUsed += FsdPieceBytes(b, b->ahead & bits);
+        b->ahead &= ~bits;
+    }
 }
 
 static void FsdNoteRead(int entry, u32 asked, u32 got, u32 sd, u64 lockTk, u64 readTk)
@@ -462,6 +514,7 @@ static void Rekey(FsBlock *k, int entry, u32 index)
     k->entry = entry;
     k->index = index;
     k->pieces = 0;
+    FSD(k->ahead = 0; k->used = FALSE;)
     k->next = -1;
     if (entry >= 0) {
         u32 h = BucketOf(entry, index);
@@ -618,6 +671,7 @@ static FsBlock *GetBlock(FsEntry *e, u32 index, FsBlock *hint)
             return NULL;
         }
     }
+    FSD(FsdNoteBlock(victim, entry, index);)
     Rekey(victim, entry, index);
     victim->lastUse = ++sFsClock;
     return victim;
@@ -762,7 +816,10 @@ static u32 LoadRun(FsEntry *e, u32 p, u32 need)
         }
     }
     for (u32 q = lo; q < hi; q++) {
+        /* ninguna pieza de este bloque es de las pedidas, [p, need): solo trae lectura anticipada */
+        FSD(sFsdAheadBlock = q / FS_BLOCK_PIECES < p / FS_BLOCK_PIECES || q / FS_BLOCK_PIECES > (need - 1) / FS_BLOCK_PIECES;)
         FsBlock *b = GetBlock(e, q / FS_BLOCK_PIECES, NULL);
+        FSD(sFsdAheadBlock = FALSE;)
         if (b == NULL) {
             return q > p ? q : 0;
         }
@@ -770,6 +827,7 @@ static u32 LoadRun(FsEntry *e, u32 p, u32 need)
         u32 length = e->size - at < FS_PIECE_SIZE ? e->size - at : FS_PIECE_SIZE;
         memcpy(b->data + at % FS_BLOCK_SIZE, sStage + (q - lo) * FS_PIECE_SIZE, length);
         b->pieces |= 1u << (q % FS_BLOCK_PIECES);
+        FSD(if (q < p || q >= need) { b->ahead |= 1u << (q % FS_BLOCK_PIECES); sFsd.ahead++; sFsdCache.aheadBytes += length; })
     }
     return hi;
 }
@@ -817,7 +875,7 @@ static s32 ReadFileDirect(FSFile *file, FsEntry *e, u8 *out, u32 left)
             FSD(fresh = end < need ? end : need; sFsd.misses += fresh - p;)
             b = FindBlock(entry, p / FS_BLOCK_PIECES);
         }
-        FSD(sFsd.hits += p >= fresh;)
+        FSD(sFsd.hits += p >= fresh; FsdNoteUse(b, bit);)
         b->lastUse = ++sFsClock;
         file->block = b;
         n = FS_PIECE_SIZE - pos % FS_PIECE_SIZE < left ? FS_PIECE_SIZE - pos % FS_PIECE_SIZE : left;
@@ -883,6 +941,7 @@ static s32 ReadFile(FSFile *file, void *dest, s32 size)
             Rekey(b, -1, 0);
             break;
         }
+        FSD(b->used = TRUE;)
         memcpy(out, b->data + at, n);
         file->pos += n, out += n, done += (s32)n, left -= n;
     }
@@ -1076,6 +1135,14 @@ static void DiagDropCache(void)
     }
 }
 
+void NtrFS_DiagCacheGet(NtrFsDiagCache *out)
+{
+    *out = sFsdCache;
+    out->direct = (u32)sFsDirect;
+    out->windowKB = sWindowPieces * FS_PIECE_SIZE / 1024;
+    out->stage = sStage != NULL;
+}
+
 static u32 Fnv(u32 h, const void *p, u32 n)
 {
     const u8 *c = p;
@@ -1147,6 +1214,8 @@ void NtrFS_DiagSelfTest(u32 out[4])
     DiagDropCache();
     NtrFsDiagFrame discard;
     NtrFS_DiagTake(&discard);
+    memset(&sFsdCache, 0, sizeof(sFsdCache));
+    memset(sFsdGone, 0, sizeof(sFsdGone));
 }
 #endif
 
